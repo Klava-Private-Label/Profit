@@ -372,7 +372,7 @@
     Lancamentos: ['id', 'data', 'pedido', 'natureza', 'parcela', 'fornecedor', 'valor', 'situacao', 'referencia', 'doc_ids', 'obs', 'origem', 'criado_em', 'custo_id', 'banco'],
     Documentos: ['id', 'data_upload', 'tipo', 'entidade', 'ref_id', 'pedido', 'cliente', 'nome_arquivo', 'url', 'file_id', 'storage_path', 'enviado_por', 'obs'],
     Extrato: ['id', 'banco', 'data', 'descricao', 'valor', 'status', 'detalhe', 'referencia', 'nota', 'cartao', 'categoria_banco', 'moeda', 'tracking_id', 'momento', 'chave', 'situacao', 'tipo', 'categoria', 'obs', 'auto', 'decidido_por', 'decidido_em', 'arquivo', 'importado_em', 'importado_por', 'importacao_id'],
-    Conciliacoes: ['id', 'extrato_id', 'lancamento_id', 'criado_em', 'criado_por'],
+    Conciliacoes: ['id', 'extrato_id', 'lancamento_id', 'grupo', 'criado_em', 'criado_por'],
     Regras: ['id', 'padrao', 'tipo', 'categoria', 'criado_em', 'criado_por'],
     Saldos: ['id', 'data', 'valor', 'obs', 'alterado_em', 'alterado_por'],
     Importacoes: ['id', 'banco', 'arquivo', 'periodo_de', 'periodo_ate', 'linhas', 'novos', 'duplicados', 'ignoradas', 'importado_por', 'importado_em', 'desfeita_em', 'desfeita_por']
@@ -490,6 +490,7 @@
     salvarSaldo: function (r) { return SB.from('saldos_abertura').upsert({ id: String(r.id).toUpperCase(), data: r.data, valor: Number(r.valor), obs: r.obs || null }, { onConflict: 'id' }).then(function (x) { if (x.error) throw erroBanco(x.error); return true; }); },
     desfazerImportacao: function (id) { return SB.rpc('desfazer_importacao', { p_id: Number(id) }).then(function (r) { if (r.error) throw erroBanco(r.error); return r.data; }); },
     conciliar: function (id, lancs, realizar) { return SB.rpc('conciliar_extrato', { p_extrato: id, p_lancs: lancs, p_realizar: realizar !== false }).then(function (r) { if (r.error) throw erroBanco(r.error); return true; }); },
+    conciliarGrupo: function (exts, lancs, realizar) { return SB.rpc('conciliar_grupo', { p_extratos: exts, p_lancs: lancs, p_realizar: realizar !== false }).then(function (r) { if (r.error) throw erroBanco(r.error); return true; }); },
     desconciliar: function (id) { return SB.rpc('desconciliar_extrato', { p_extrato: id }).then(function (r) { if (r.error) throw erroBanco(r.error); return true; }); },
     addTipoDoc: function (nome) { return SB.rpc('add_tipo_doc', { nome: nome }).then(function (r) { if (r.error) throw erroBanco(r.error); return r.data; }); }
   };
@@ -517,7 +518,7 @@
 
 <script>
 /* ======================= estado e utilidades ======================= */
-var S = { d: null, view: 'painel', f: {}, openPed: null };
+var S = { d: null, view: 'painel', f: {}, openPed: null, selConc: {} };
 var $ = function (s, el) { return (el || document).querySelector(s); };
 var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
 var USD = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'USD' });
@@ -560,8 +561,14 @@ function indexData() {
   d.cliIdx = {}; d.Clientes.forEach(function (c) { d.cliIdx[c.nome] = c; });
   d.fornIdx = {}; d.Fornecedores.forEach(function (f) { d.fornIdx[f.nome] = f; });
   d.lancById = {}; d.Lancamentos.forEach(function (l) { d.lancById[l.id] = l; });
-  d.concByLanc = {}; d.concByExt = {};
-  d.Conciliacoes.forEach(function (c) { d.concByLanc[c.lancamento_id] = c.extrato_id; (d.concByExt[c.extrato_id] = d.concByExt[c.extrato_id] || []).push(c.lancamento_id); });
+  // conciliação em grupo: N movimentos <-> M lançamentos (mesmo "grupo"); sem a coluna grupo, cada movimento é o seu próprio grupo
+  d.concByLanc = {}; d.concByExt = {}; d.grupoDeExt = {}; d.extsDoGrupo = {}; var lancsDoGrupo = {};
+  d.Conciliacoes.forEach(function (c) {
+    var g = c.grupo || c.extrato_id; d.grupoDeExt[c.extrato_id] = g; d.concByLanc[c.lancamento_id] = c.extrato_id;
+    var xs = d.extsDoGrupo[g] = d.extsDoGrupo[g] || []; if (xs.indexOf(c.extrato_id) < 0) xs.push(c.extrato_id);
+    var ls = lancsDoGrupo[g] = lancsDoGrupo[g] || []; if (ls.indexOf(c.lancamento_id) < 0) ls.push(c.lancamento_id);
+  });
+  Object.keys(d.grupoDeExt).forEach(function (x) { d.concByExt[x] = lancsDoGrupo[d.grupoDeExt[x]]; });
   S.sug = d.Extrato.length ? CONC.sugerir(d) : {};
 }
 
@@ -665,12 +672,12 @@ function bindFilters(view) {
       el.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); aplica(); } };
       return;
     }
-    if (el.type === 'number') {   // valor: aplica quando a pessoa para de digitar, sem perder o foco
+    if (el.dataset.num || el.type === 'number') {   // valor: aplica quando a pessoa para de digitar, mantendo foco e cursor
       var aplicaN = function () {
         S.f[view] = S.f[view] || {}; if ((S.f[view][el.dataset.f] || '') === el.value) return;
-        var foco = document.activeElement === el, id = el.dataset.f;
+        var foco = document.activeElement === el, id = el.dataset.f, a = el.selectionStart, b = el.selectionEnd;
         S.f[view][id] = el.value; render();
-        if (foco) { var n = $('[data-f="' + id + '"]'); if (n) n.focus(); }
+        if (foco) { var n = $('[data-f="' + id + '"]'); if (n) { n.focus(); try { n.setSelectionRange(a, b); } catch (x) {} } }
       };
       el.oninput = function () { clearTimeout(el._t); el._t = setTimeout(aplicaN, 700); };
       el.onblur = function () { clearTimeout(el._t); aplicaN(); };
@@ -1121,6 +1128,23 @@ var CONC = (function () {
       if (!s) s = subconjunto(r.concat(cands(x, function (l, dd, n) { return n && prev(l, dd); })), x.alvo, x.tol);
       if (s) fixa(x, s, 'alta', 'Nome e valor conferem');
     });
+    // vários movimentos pagaram (ou receberam) um lançamento só: ex. adiantamento pago em 4 wires
+    d.Lancamentos.filter(function (l) { return !usados[l.id]; }).sort(function (a, b) { return Number(b.valor) - Number(a.valor); }).forEach(function (l) {
+      var nomes = nomesDe(l, d), alvo = Number(l.valor); if (!(alvo > 0)) return;
+      var ms = info.filter(function (x) {
+        if (out[x.e.id] || x.nat !== l.natureza || x.alvo >= alvo) return false;
+        if (l.banco && x.e.banco && l.banco !== x.e.banco) return false;
+        var dd = l.data ? dias(x.e.data, l.data) : null;
+        if (l.situacao === 'Realizado' ? (dd === null || dd < -60 || dd > 30) : (dd !== null && Math.abs(dd) > 120)) return false;
+        return bate(x.desc, nomes);
+      }).map(function (x) { return { x: x, id: x.e.id, valor: x.alvo }; });
+      if (ms.length < 2) return;
+      var s = subconjunto(ms, alvo, Math.max(0.5, Math.min(alvo * 0.0005, 5)), 80000);
+      if (!s || s.length < 2) return;
+      var ids = s.map(function (k) { return k.id; }), soma = s.reduce(function (a, k) { return a + k.valor; }, 0);
+      s.forEach(function (k) { out[k.id] = { itens: [l], ids: [l.id], grupo: ids, conf: 'alta', soma: soma, dif: alvo - soma, motivo: s.length + ' movimentos somam exatamente o valor do lançamento' }; });
+      usados[l.id] = 1;
+    });
     info.forEach(function (x) {
       if (out[x.e.id]) return;
       var c = cands(x, function (l, dd, n) { return !n && ((l.situacao === 'Realizado' && dd !== null && dd <= 35) || prev(l, dd)); });
@@ -1216,8 +1240,9 @@ function filtConc() {
     if (st === 'Sugestão') { if (e.situacao !== 'Pendente' || !S.sug[e.id]) return false; }
     else if (st && e.situacao !== st) return false;
     var av = Math.abs(Number(e.valor));
-    if (F('vmin') !== '' && av < Number(F('vmin'))) return false;
-    if (F('vmax') !== '' && av > Number(F('vmax'))) return false;
+    var vmin = numBR(F('vmin')), vmax = numBR(F('vmax'));
+    if (isFinite(vmin) && av < vmin - 0.005) return false;
+    if (isFinite(vmax) && av > vmax + 0.005) return false;
     if (q && ([e.descricao, e.detalhe, e.referencia, e.nota, e.cartao, e.categoria, e.obs, e.id, NUM.format(av), av.toFixed(2), String(av)].join(' ') + ' ' + (d.concByExt[e.id] || []).map(function (id) { var l = d.lancById[id]; return l ? l.pedido + ' ' + contraparte(l) : ''; }).join(' ')).toLowerCase().indexOf(q) < 0) return false;
     return true;
   }).sort(function (a, b) { return b.data.localeCompare(a.data) || String(b.momento || '').localeCompare(String(a.momento || '')); });
@@ -1250,30 +1275,32 @@ function vConc() {
     card('Pendente', 'Pendentes', mt(k.pend[1]), k.pend[0] + ' movimentos' + (k.ign[0] ? ' · ' + k.ign[0] + ' ignorados' : '')) +
     card('Sugestão', 'Com sugestão do sistema', String(k.sug), k.alta + ' de alta confiança') + '</div>';
   h += '<div class="filters"><input type="search" placeholder="Descrição, referência, pedido ou valor…" data-f="q" value="' + esc(F('q')) + '">' +
-    '<label class="small muted">valor de <input type="number" step="0.01" min="0" data-f="vmin" value="' + esc(F('vmin')) + '" placeholder="0,00" style="min-width:0;width:110px"></label><label class="small muted">até <input type="number" step="0.01" min="0" data-f="vmax" value="' + esc(F('vmax')) + '" placeholder="0,00" style="min-width:0;width:110px"></label>' +
+    '<label class="small muted">valor de <input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-f="vmin" value="' + esc(F('vmin')) + '" placeholder="0,00" style="min-width:0;width:110px"></label><label class="small muted">até <input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-f="vmax" value="' + esc(F('vmax')) + '" placeholder="0,00" style="min-width:0;width:110px"></label>' +
     '<select data-f="sit">' + opt(['Pendente', 'Sugestão', 'Conciliado', 'Classificado', 'Ignorado'], F('sit'), 'Todas as situações') + '</select>' +
     '<select data-f="cat">' + opt(uniq(d.Extrato.map(function (e) { return e.categoria; })), F('cat'), 'Todas as categorias') + '</select>' +
     '<select data-f="banco">' + opt(uniq(d.Extrato.map(function (e) { return e.banco; })), F('banco'), 'Todos os bancos') + '</select>' +
     '<label class="small muted">de <input type="date" data-f="de" value="' + esc(F('de')) + '" style="min-width:0"></label><label class="small muted">até <input type="date" data-f="ate" value="' + esc(F('ate')) + '" style="min-width:0"></label>' +
     (F('imp') ? '<span class="badge b-info">Importação #' + esc(F('imp')) + '</span>' : '') +
     (Object.keys(S.f.conciliacao || {}).some(function (x) { return S.f.conciliacao[x]; }) ? '<button class="btn ghost" data-act="limparFiltros" data-v="conciliacao">Limpar</button>' : '') + '</div>';
+  limpaSel();
   var rows = list.slice(0, 500).map(function (e) {
-    var v = Number(e.valor), ent = v >= 0, sug = e.situacao === 'Pendente' && S.sug[e.id], st;
-    if (e.situacao === 'Conciliado') st = '<span class="badge b-pos">Conciliado</span>' + (d.concByExt[e.id] || []).map(function (id) { var l = d.lancById[id]; return l ? '<div class="small" style="margin-top:3px">' + lancResumo(l) + '</div>' : ''; }).join('');
+    var v = Number(e.valor), ent = v >= 0, sug = e.situacao === 'Pendente' && S.sug[e.id], st, gx = d.extsDoGrupo[d.grupoDeExt[e.id]] || [];
+    if (e.situacao === 'Conciliado') st = '<span class="badge b-pos">Conciliado</span>' + (gx.length > 1 ? ' <span class="small muted">junto com ' + (gx.length - 1) + ' outro(s) movimento(s) · soma ' + mt(somaAbs(gx)) + '</span>' : '') + (d.concByExt[e.id] || []).map(function (id) { var l = d.lancById[id]; return l ? '<div class="small" style="margin-top:3px">' + lancResumo(l) + '</div>' : ''; }).join('');
     else if (e.situacao === 'Classificado') st = '<span class="badge ' + (e.tipo === 'Transferência' ? '' : 'b-info') + '">' + esc(e.tipo || 'Despesa') + '</span> <b class="small">' + esc(e.categoria) + '</b>' + (e.auto ? ' <span class="small muted">· regra automática</span>' : '') + (e.obs ? '<div class="small muted">' + esc(e.obs) + '</div>' : '');
     else if (e.situacao === 'Ignorado') st = '<span class="badge">Ignorado</span>' + (e.obs ? '<div class="small muted">' + esc(e.obs) + '</div>' : '');
     else st = '<span class="badge b-warn">Pendente</span>';
     if (sug) st += '<div class="sug' + (sug.conf === 'baixa' ? ' baixa' : '') + '">💡 <b>Sugestão ' + sug.conf + ':</b> ' + sug.ids.map(function (id) { return esc(d.lancById[id].pedido) + ' (' + mt(d.lancById[id].valor) + ')'; }).join(' + ') +
-      '<span class="muted">' + esc(sug.motivo) + '</span>' + (sug.conf !== 'baixa' ? '<button class="btn sm pri" data-act="aceitarSug" data-id="' + e.id + '">✓ Aceitar</button>' : '') + '</div>';
-    return '<tr class="' + (ent ? 'cr' : 'db') + '"><td class="small">' + dbr(e.data) + '<div class="muted">' + esc(e.banco) + '</div></td>' +
+      '<span class="muted">' + esc(sug.motivo) + (sug.grupo ? ' · junto com ' + (sug.grupo.length - 1) + ' outro(s): ' + sug.grupo.filter(function (x) { return x !== e.id; }).map(function (x) { var o = extPorId(x); return o ? dbr(o.data) + ' ' + m(Math.abs(o.valor)) : ''; }).join(', ') : '') + '</span>' + (sug.conf !== 'baixa' ? '<button class="btn sm pri" data-act="aceitarSug" data-id="' + e.id + '">✓ Aceitar</button>' : '') + '</div>';
+    return '<tr class="' + (ent ? 'cr' : 'db') + '"><td style="width:26px">' + (e.situacao === 'Pendente' || e.situacao === 'Conciliado' ? '<input type="checkbox" data-act="selMov" data-id="' + e.id + '" title="Selecione vários movimentos para conciliar juntos"' + (S.selConc[e.id] ? ' checked' : '') + '>' : '') + '</td><td class="small">' + dbr(e.data) + '<div class="muted">' + esc(e.banco) + '</div></td>' +
       '<td class="wrap"><div class="code">' + esc(e.descricao) + '</div><div class="small muted">' + esc(extInfo(e)) + '</div></td>' +
       '<td class="n">' + (ent ? m(v) : '') + '</td><td class="n">' + (ent ? '' : m(-v)) + '</td><td class="n saldo small">' + (SD.porMov[e.id] !== undefined ? m(SD.porMov[e.id]) : '<span class="muted">–</span>') + '</td><td class="wrap">' + st + '</td>' +
       '<td class="n" style="white-space:nowrap">' + (e.situacao === 'Pendente' ? '<button class="btn sm" data-act="abrirConc" data-id="' + e.id + '">Conciliar</button>' : '<button class="btn sm" data-act="abrirConc" data-id="' + e.id + '" title="Alterar a classificação ou o vínculo">Alterar</button><button class="btn sm ghost" data-act="desfazerConc" data-id="' + e.id + '" title="Voltar para pendente">↺</button>') + '</td></tr>';
   }).join('');
   var te = 0, ts = 0; list.forEach(function (e) { var v = Number(e.valor); if (v >= 0) te += v; else ts += -v; });
-  h += '<div class="card tbl"><table><thead><tr><th>Data</th><th>Descrição no banco</th><th class="n">Entrada</th><th class="n">Saída</th><th class="n">Saldo</th><th>Situação / vínculo</th><th></th></tr></thead><tbody>' +
-    (rows || '<tr><td colspan="7" class="empty">Nenhum movimento com esses filtros.</td></tr>') + '</tbody>' +
-    (list.length ? '<tfoot><tr><td colspan="2">Total filtrado</td><td class="n cr-t">' + m(te) + '</td><td class="n db-t">' + m(ts) + '</td><td></td><td colspan="2">Líquido ' + mt(te - ts) + '</td></tr></tfoot>' : '') + '</table></div>';
+  h += '<div id="selbar">' + selBarHtml() + '</div>';
+  h += '<div class="card tbl"><table><thead><tr><th></th><th>Data</th><th>Descrição no banco</th><th class="n">Entrada</th><th class="n">Saída</th><th class="n">Saldo</th><th>Situação / vínculo</th><th></th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="8" class="empty">Nenhum movimento com esses filtros.</td></tr>') + '</tbody>' +
+    (list.length ? '<tfoot><tr><td colspan="3">Total filtrado</td><td class="n cr-t">' + m(te) + '</td><td class="n db-t">' + m(ts) + '</td><td></td><td colspan="2">Líquido ' + mt(te - ts) + '</td></tr></tfoot>' : '') + '</table></div>';
   if (list.length > 500) h += '<p class="small muted">Mostrando 500 de ' + list.length + '; refine os filtros.</p>';
   // resumo por categoria
   var cat = {}, totD = 0;
@@ -1288,6 +1315,19 @@ function vConc() {
   h += listaRegras();
   h += histImportacoes();
   return h;
+}
+/* seleção de vários movimentos para conciliar juntos */
+function somaAbs(ids) { return ids.reduce(function (a, id) { var e = extPorId(id); return a + (e ? Math.abs(Number(e.valor)) : 0); }, 0); }
+function limpaSel() { S.selConc = S.selConc || {}; Object.keys(S.selConc).forEach(function (id) { var e = extPorId(id); if (!e || (e.situacao !== 'Pendente' && e.situacao !== 'Conciliado')) delete S.selConc[id]; }); }
+function expandeSel() {   // movimento já conciliado em grupo traz o grupo inteiro junto
+  var out = []; Object.keys(S.selConc || {}).forEach(function (id) { var g = S.d.grupoDeExt[id]; (g ? S.d.extsDoGrupo[g] : [id]).forEach(function (x) { if (out.indexOf(x) < 0) out.push(x); }); }); return out;
+}
+function selBarHtml() {
+  var ids = expandeSel(); if (!ids.length) return '';
+  var es = ids.map(extPorId), ne = es.filter(function (e) { return Number(e.valor) >= 0; }).length, mist = ne && ne < es.length, bancos = uniq(es.map(function (e) { return e.banco; }));
+  var msg = mist ? '<span class="neg">Misturou entradas e saídas: selecione só um tipo.</span>' : bancos.length > 1 ? '<span class="neg">Movimentos de bancos diferentes.</span>' : '';
+  return '<div class="somabar" style="margin:0 0 10px"><span><b>' + ids.length + '</b> movimento(s) selecionado(s)</span><span>' + (ne ? 'Entradas' : 'Saídas') + ' somam <b>' + mt(somaAbs(ids)) + '</b></span>' + msg + '<span style="flex:1"></span>' +
+    '<button class="btn ghost" data-act="limparSel">Limpar seleção</button><button class="btn pri" data-act="concSel"' + (mist || bancos.length > 1 ? ' disabled' : '') + '>Conciliar ' + (ids.length > 1 ? 'juntos' : '') + '</button></div>';
 }
 function listaRegras() {
   var d = S.d, rs = d.Regras.slice().sort(function (a, b) { return a.categoria.localeCompare(b.categoria) || a.padrao.localeCompare(b.padrao); }), ab = !!S.regrasAbertas;
@@ -1334,35 +1374,52 @@ function aprenderNomes(e, ids) {
   });
   return jobs.reduce(function (p, j) { return p.then(function () { return save(j[0], j[1]); }); }, Promise.resolve());
 }
-function conciliarComo(e, ids, realizar) {
-  return run('conciliar', e.id, ids, realizar !== false).then(function () { return aprenderNomes(e, ids); });
+function conciliarComo(e, ids, realizar, exts) {   // exts: vários movimentos conciliados juntos (opcional)
+  var p = exts && exts.length > 1 ? run('conciliarGrupo', exts, ids, realizar !== false) : run('conciliar', e.id, ids, realizar !== false);
+  return p.then(function () { return aprenderNomes(e, ids); });
+}
+/** Número digitado em pt-BR ou en: 1.561 / 1561 / 1.561,00 / 1561.5 */
+function numBR(t) {
+  var s = String(t == null ? '' : t).replace(/[^\d.,-]/g, ''); if (!s) return NaN;
+  if (s.indexOf(',') >= 0) s = s.replace(/\./g, '').replace(',', '.');
+  else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  return Number(s);
 }
 function extPorId(id) { return S.d.Extrato.filter(function (x) { return x.id === id; })[0]; }
-function abrirConc(id) {
-  var d = S.d, e = extPorId(id), v = Number(e.valor), alvo = Math.abs(v), nat = v >= 0 ? 'Recebimento' : 'Pagamento';
-  var atuais = d.concByExt[e.id] || [], sug = S.sug[e.id], marcados = {};
-  (atuais.length ? atuais : (sug ? sug.ids : [])).forEach(function (i) { marcados[i] = 1; });
-  var desc = [e.descricao, e.detalhe, e.referencia].join(' ');
-  var cands = d.Lancamentos.filter(function (l) { return l.natureza === nat && (!d.concByLanc[l.id] || d.concByLanc[l.id] === e.id); }).map(function (l) {
+function abrirConc(id, varios) {
+  var d = S.d, e = extPorId(id), sug = S.sug[e.id];
+  // movimentos tratados juntos: a seleção, o grupo já conciliado ou o grupo sugerido
+  var exts = varios && varios.length ? varios.slice() : d.grupoDeExt[e.id] ? d.extsDoGrupo[d.grupoDeExt[e.id]].slice() : sug && sug.grupo ? sug.grupo.slice() : [e.id];
+  if (exts.indexOf(e.id) < 0) exts.unshift(e.id);
+  var movs = exts.map(extPorId).filter(Boolean).sort(function (a, b) { return a.data.localeCompare(b.data); }), multi = movs.length > 1;
+  var v = Number(e.valor), alvo = somaAbs(exts), nat = v >= 0 ? 'Recebimento' : 'Pagamento';
+  var atuais = d.concByExt[e.id] || [], marcados = {};
+  var sugVale = sug && (!varios || !sug.grupo ? !varios || varios.length === 1 : sug.grupo.length === exts.length && exts.every(function (x) { return sug.grupo.indexOf(x) >= 0; }));
+  (atuais.length ? atuais : (sugVale ? sug.ids : [])).forEach(function (i) { marcados[i] = 1; });
+  var desc = movs.map(function (x) { return [x.descricao, x.detalhe, x.referencia].join(' '); }).join(' ');
+  var cands = d.Lancamentos.filter(function (l) { return l.natureza === nat && (!d.concByLanc[l.id] || atuais.indexOf(l.id) >= 0 || exts.indexOf(d.concByLanc[l.id]) >= 0); }).map(function (l) {
     var dd = l.data ? Math.abs((Date.parse(l.data) - Date.parse(e.data)) / 864e5) : 45, nome = CONC.bate(desc, (contraparte(l) || '') + ' ' + ((nat === 'Recebimento' ? (d.cliIdx[contraparte(l)] || {}) : (d.fornIdx[l.fornecedor] || {})).nome_extrato || ''));
     return { l: l, sc: (marcados[l.id] ? -1e6 : 0) + (nome ? -1e4 : 0) + (Math.abs(Number(l.valor) - alvo) < 0.01 ? -5e3 : 0) + dd, nome: nome };
   }).sort(function (a, b) { return a.sc - b.sc; });
   var cats = catsDespesa(), regra = CONC.regraPara(e, d.Regras);
-  var h = '<header><span class="grow">' + (v >= 0 ? 'Entrada' : 'Saída') + ' de ' + mt(alvo) + ' em ' + dbr(e.data) + ' · ' + esc(e.banco) + '</span><button class="btn ghost" data-x>✕</button></header><div class="content">' +
-    '<div class="card kpi" style="margin-bottom:12px"><div class="code">' + esc(e.descricao) + '</div><div class="small muted">' + esc(extInfo(e, true)) + '</div></div>' +
-    '<h3 style="margin:6px 0">1. Faz parte da operação? Marque os lançamentos que este movimento ' + (v >= 0 ? 'recebeu' : 'pagou') + '</h3>' +
-    '<div class="filters" style="margin-bottom:6px"><input type="search" id="cq" placeholder="Filtrar por pedido, cliente, fornecedor ou valor" style="flex:1"><button class="btn sm" id="cnovo">+ Criar lançamento com este movimento</button></div>' +
+  var h = '<header><span class="grow">' + (multi ? movs.length + ' movimentos · ' + (v >= 0 ? 'entradas' : 'saídas') + ' somam ' + mt(alvo) : (v >= 0 ? 'Entrada' : 'Saída') + ' de ' + mt(alvo) + ' em ' + dbr(e.data)) + ' · ' + esc(e.banco) + '</span><button class="btn ghost" data-x>✕</button></header><div class="content">' +
+    (multi ? '<div class="card" style="margin-bottom:12px"><table><tbody>' + movs.map(function (x) { return '<tr><td class="small">' + dbr(x.data) + '</td><td class="wrap"><div class="code">' + esc(x.descricao) + '</div><div class="small muted">' + esc(extInfo(x)) + '</div></td><td class="n">' + m(Math.abs(x.valor)) + '</td></tr>'; }).join('') +
+      '</tbody><tfoot><tr><td colspan="2">Total dos movimentos</td><td class="n">' + m(alvo) + '</td></tr></tfoot></table></div>'
+      : '<div class="card kpi" style="margin-bottom:12px"><div class="code">' + esc(e.descricao) + '</div><div class="small muted">' + esc(extInfo(e, true)) + '</div></div>') +
+    '<h3 style="margin:6px 0">1. Faz parte da operação? Marque os lançamentos que ' + (multi ? 'estes movimentos ' + (v >= 0 ? 'receberam' : 'pagaram') + ' juntos' : 'este movimento ' + (v >= 0 ? 'recebeu' : 'pagou')) + '</h3>' +
+    '<div class="filters" style="margin-bottom:6px"><input type="search" id="cq" placeholder="Filtrar por pedido, cliente, fornecedor ou valor" style="flex:1"><button class="btn sm" id="cnovo">+ Criar lançamento com ' + (multi ? 'estes movimentos' : 'este movimento') + '</button></div>' +
     '<div class="cand"><table><thead><tr><th></th><th>Data</th><th>' + (nat === 'Recebimento' ? 'Cliente' : 'Fornecedor') + '</th><th>Pedido / parcela</th><th class="n">Valor</th><th>Situação</th></tr></thead><tbody>' +
     cands.slice(0, 150).map(function (c) { var l = c.l; return '<tr data-busca="' + esc((l.pedido + ' ' + contraparte(l) + ' ' + l.parcela + ' ' + l.valor + ' ' + NUM.format(l.valor)).toLowerCase()) + '"><td><input type="checkbox" class="cb" value="' + l.id + '"' + (marcados[l.id] ? ' checked' : '') + ' data-v="' + Number(l.valor) + '"></td><td class="small">' + (l.data ? dbr(l.data) : '<span class="muted">a definir</span>') + '</td><td class="small">' + esc(contraparte(l)) + (c.nome ? ' <span class="pos">●</span>' : '') + '</td><td class="small"><b>' + esc(l.pedido) + '</b> · ' + esc(l.parcela) + '</td><td class="n">' + m(l.valor) + '</td><td><span class="badge ' + (l.situacao === 'Realizado' ? 'b-pos' : 'b-warn') + '">' + esc(l.situacao) + '</span></td></tr>'; }).join('') +
     '</tbody></table></div>' +
-    '<div class="somabar"><span>Movimento <b>' + mt(alvo) + '</b></span><span>Selecionado <b id="csel">–</b></span><span>Diferença <b id="cdif">–</b></span><label class="small"><input type="checkbox" id="creal" checked> marcar previstos como realizados (data e banco do extrato)</label><span style="flex:1"></span><button class="btn pri" id="cok">Conciliar</button></div>' +
+    '<div class="somabar"><span>' + (multi ? 'Movimentos' : 'Movimento') + ' <b>' + mt(alvo) + '</b></span><span>Selecionado <b id="csel">–</b></span><span>Diferença <b id="cdif">–</b></span><label class="small"><input type="checkbox" id="creal" checked> marcar previstos como realizados (data e banco do extrato)</label><span style="flex:1"></span><button class="btn pri" id="cok">Conciliar</button></div>' +
     (sug ? '<div class="small muted">💡 ' + esc(sug.motivo) + ' (confiança ' + sug.conf + ')</div>' : '') +
+    (multi ? '<p class="small muted" style="margin-top:14px">Para classificar ou ignorar um destes movimentos separadamente, desfaça a conciliação conjunta (↺) ou abra o movimento sozinho.</p><div class="err" id="cerr"></div></div><footer><button class="btn" data-x>Fechar</button></footer>' :
     '<h3 style="margin:18px 0 6px">2. Não é da operação? Classifique</h3>' +
     '<div class="form" style="grid-template-columns:1.2fr .8fr 1.4fr"><div><label>Categoria</label><select id="kcat">' + opt(cats, e.categoria || (regra && regra.categoria) || '', 'Selecione…') + '</select></div>' +
     '<div><label>Tipo</label><select id="ktipo">' + opt(['Despesa', 'Transferência'], e.tipo && e.tipo !== 'Operação' ? e.tipo : (regra ? regra.tipo : 'Despesa')) + '</select></div>' +
     '<div><label>Observação</label><input id="kobs" value="' + esc(e.obs || '') + '" placeholder="ex.: salário outubro, passagem SP–Shenzhen"></div>' +
     '<div class="full"><label><input type="checkbox" id="kreg"> Criar regra: sempre classificar movimentos que contenham</label><input id="kpad" value="' + esc(regraSugerida(e)) + '" style="margin-top:4px"><div class="hint" id="kregh"></div></div></div>' +
-    '<div class="err" id="cerr"></div></div><footer><button class="btn danger" id="kdel" title="Apaga o movimento do sistema (use para duplicados)">Excluir</button><button class="btn danger" id="kign" style="margin-right:auto">Ignorar movimento</button><button class="btn" data-x>Cancelar</button><button class="btn pri" id="kok">Classificar</button></footer>';
+    '<div class="err" id="cerr"></div></div><footer><button class="btn danger" id="kdel" title="Apaga o movimento do sistema (use para duplicados)">Excluir</button><button class="btn danger" id="kign" style="margin-right:auto">Ignorar movimento</button><button class="btn" data-x>Cancelar</button><button class="btn pri" id="kok">Classificar</button></footer>');
   var box = $('#mbox'); box.innerHTML = h; box.classList.add('wide'); $('#modal').classList.add('on');
   $$('[data-x]', box).forEach(function (b) { b.onclick = closeModal; });
   var err = function (t) { var x = $('#cerr', box); x.style.display = 'block'; x.textContent = t; };
@@ -1374,16 +1431,22 @@ function abrirConc(id) {
   };
   $$('.cb', box).forEach(function (c) { c.onchange = conta; }); conta();
   $('#cq', box).oninput = function () { var q = this.value.toLowerCase(); $$('.cand tbody tr', box).forEach(function (tr) { tr.style.display = !q || tr.dataset.busca.indexOf(q) >= 0 || tr.querySelector('.cb').checked ? '' : 'none'; }); };
-  var pad = $('#kpad', box), regh = function () { var p = pad.value.trim(); var n = p ? S.d.Extrato.filter(function (x) { return x.situacao === 'Pendente' && x.id !== e.id && CONC.regraPara(x, [{ padrao: p }]); }).length : 0; $('#kregh', box).textContent = p ? (n ? 'Também vai classificar ' + n + ' outro(s) movimento(s) pendente(s) com esse texto.' : 'Nenhum outro movimento pendente tem esse texto.') : ''; };
-  pad.oninput = regh; regh();
-  $('#kcat', box).onchange = function () { $('#ktipo', box).value = tipoDaCat(this.value); };
   $('#cok', box).onclick = function () {
     var ids = $$('.cb:checked', box).map(function (c) { return c.value; }); if (!ids.length) return;
     var s = ids.reduce(function (a, id) { return a + Number(d.lancById[id].valor); }, 0), df = alvo - s, b = this;
     if (Math.abs(df) > Math.max(0.5, alvo * 0.0005) && !b.dataset.conf) { b.dataset.conf = '1'; b.textContent = 'Diferença de ' + mt(df) + ' — conciliar mesmo assim?'; return; }
     b.disabled = true; b.textContent = 'Salvando…';
-    conciliarComo(e, ids, $('#creal', box).checked).then(function () { closeModal(); toast('Movimento conciliado.'); return load(); }).catch(function (x) { err(x); b.disabled = false; b.textContent = 'Conciliar'; });
+    conciliarComo(e, ids, $('#creal', box).checked, exts).then(function () { closeModal(); S.selConc = {}; toast(multi ? movs.length + ' movimentos conciliados juntos.' : 'Movimento conciliado.'); return load(); }).catch(function (x) { err(x); b.disabled = false; b.textContent = 'Conciliar'; });
   };
+  $('#cnovo', box).onclick = function () {
+    closeModal();
+    ACT.editLanc({ nat: nat, pre: { valor: Math.round(alvo * 100) / 100, data: movs[movs.length - 1].data, banco: e.banco, situacao: 'Realizado', referencia: (e.referencia || e.descricao || '').toUpperCase() },
+      depois: function (saved) { return conciliarComo(e, [saved.id], false, exts); } });
+  };
+  if (multi) return;
+  var pad = $('#kpad', box), regh = function () { var p = pad.value.trim(); var n = p ? S.d.Extrato.filter(function (x) { return x.situacao === 'Pendente' && x.id !== e.id && CONC.regraPara(x, [{ padrao: p }]); }).length : 0; $('#kregh', box).textContent = p ? (n ? 'Também vai classificar ' + n + ' outro(s) movimento(s) pendente(s) com esse texto.' : 'Nenhum outro movimento pendente tem esse texto.') : ''; };
+  pad.oninput = regh; regh();
+  $('#kcat', box).onchange = function () { $('#ktipo', box).value = tipoDaCat(this.value); };
   $('#kok', box).onclick = function () {
     var c = $('#kcat', box).value, t = $('#ktipo', box).value, o = $('#kobs', box).value.trim().toUpperCase(), b = this;
     if (!c) { err('Escolha a categoria.'); return; }
@@ -1406,11 +1469,6 @@ function abrirConc(id) {
     var b = this; if (!b.dataset.conf) { b.dataset.conf = '1'; b.textContent = 'Confirmar: ignorar?'; return; }
     (atuais.length ? run('desconciliar', e.id) : Promise.resolve()).then(function () { return save('Extrato', { id: e.id, situacao: 'Ignorado', obs: $('#kobs', box).value.trim().toUpperCase() }); })
       .then(function () { closeModal(); toast('Movimento ignorado.'); return load(); }).catch(function (x) { err(x); });
-  };
-  $('#cnovo', box).onclick = function () {
-    closeModal();
-    ACT.editLanc({ nat: nat, pre: { valor: alvo, data: e.data, banco: e.banco, situacao: 'Realizado', referencia: (e.referencia || e.descricao || '').toUpperCase() },
-      depois: function (saved) { return conciliarComo(e, [saved.id], false); } });
   };
 }
 /** Prévia do arquivo: nada é gravado até o usuário decidir. Mostra o que é novo, o que já existe e as propostas (regras e sugestões). */
@@ -1735,17 +1793,30 @@ var ACT = {
   aceitarSug: function (ds) {
     var e = extPorId(ds.id), s = S.sug[ds.id]; if (!e || !s) return;
     busy(true, 'Conciliando…');
-    conciliarComo(e, s.ids, true).then(function () { busy(false); toast('Movimento conciliado.'); return load(); }).catch(function (x) { busy(false); toast(x, true); });
+    conciliarComo(e, s.ids, true, s.grupo).then(function () { busy(false); toast(s.grupo ? s.grupo.length + ' movimentos conciliados juntos.' : 'Movimento conciliado.'); return load(); }).catch(function (x) { busy(false); toast(x, true); });
   },
   aceitarAltas: function () {
-    var ids = Object.keys(S.sug).filter(function (id) { var e = extPorId(id); return e && e.situacao === 'Pendente' && S.sug[id].conf === 'alta'; }), n = 0;
+    var feitos = {}, jobs = [], n = 0, tot = 0;
+    Object.keys(S.sug).forEach(function (id) {
+      var e = extPorId(id), s = S.sug[id]; if (!e || e.situacao !== 'Pendente' || s.conf !== 'alta' || feitos[id]) return;
+      (s.grupo || [id]).forEach(function (x) { feitos[x] = 1; }); tot += (s.grupo || [id]).length; jobs.push([e, s]);
+    });
     busy(true, 'Conciliando…');
-    ids.reduce(function (p, id) { return p.then(function () { busy(true, 'Conciliando ' + (++n) + ' de ' + ids.length + '…'); return conciliarComo(extPorId(id), S.sug[id].ids, true); }); }, Promise.resolve())
-      .then(function () { busy(false); toast(ids.length + ' movimentos conciliados.'); return load(); }).catch(function (x) { busy(false); toast(x, true); load(); });
+    jobs.reduce(function (p, j) { return p.then(function () { busy(true, 'Conciliando ' + (++n) + ' de ' + jobs.length + '…'); return conciliarComo(j[0], j[1].ids, true, j[1].grupo); }); }, Promise.resolve())
+      .then(function () { busy(false); toast(tot + ' movimentos conciliados.'); return load(); }).catch(function (x) { busy(false); toast(x, true); load(); });
   },
+  selMov: function (ds) {
+    S.selConc = S.selConc || {}; var cb = document.querySelector('[data-act=selMov][data-id="' + ds.id + '"]');
+    if (cb && cb.checked) S.selConc[ds.id] = 1; else delete S.selConc[ds.id];
+    var bar = $('#selbar'); if (!bar) return; bar.innerHTML = selBarHtml();
+    $$('[data-act]', bar).forEach(function (el) { el.onclick = function (e) { e.stopPropagation(); ACT[el.dataset.act](el.dataset); }; });
+  },
+  limparSel: function () { S.selConc = {}; render(); },
+  concSel: function () { var ids = expandeSel(); if (ids.length) abrirConc(ids[0], ids); },
   desfazerConc: function (ds) {
+    var g = S.d.grupoDeExt[ds.id], n = g ? S.d.extsDoGrupo[g].length : 1;
     busy(true, 'Desfazendo…');
-    run('desconciliar', ds.id).then(function () { busy(false); toast('Movimento voltou para pendente.'); return load(); }).catch(function (x) { busy(false); toast(x, true); });
+    run('desconciliar', ds.id).then(function () { busy(false); toast(n > 1 ? n + ' movimentos conciliados juntos voltaram para pendente.' : 'Movimento voltou para pendente.'); return load(); }).catch(function (x) { busy(false); toast(x, true); });
   },
   importarExtrato: function () {
     var inp = $('#extFile'); if (!inp) return;
