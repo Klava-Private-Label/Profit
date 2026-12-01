@@ -1196,23 +1196,32 @@ function fcComposicao(itens, titulo, sel) {
   var lado = function (ent) {
     var gs = {}, tot = { r: 0, p: 0 };
     itens.forEach(function (x) {
-      if ((x.valor >= 0) !== ent) return; var v = Math.abs(x.valor), gr = gs[x.grupo] = gs[x.grupo] || { r: 0, p: 0, nomes: {} }, nm = gr.nomes[x.nome || '–'] = gr.nomes[x.nome || '–'] || { r: 0, p: 0, refs: {} };
-      if (x.prev) { gr.p += v; nm.p += v; tot.p += v; } else { gr.r += v; nm.r += v; tot.r += v; }
-      String(x.ref || '').split(' ').forEach(function (r) { if (r) nm.refs[r] = 1; });
+      if ((x.valor >= 0) !== ent) return;
+      var v = Math.abs(x.valor), dt = x.prev ? (x.dataOrig || '') : x.data, gr = gs[x.grupo] = gs[x.grupo] || { r: 0, p: 0, linhas: {} };
+      var k = dt + '|' + (x.nome || '–'), ln = gr.linhas[k] = gr.linhas[k] || { data: dt, nome: x.nome || '–', r: 0, p: 0, refs: {}, venc: false };
+      if (x.prev) { gr.p += v; ln.p += v; tot.p += v; } else { gr.r += v; ln.r += v; tot.r += v; }
+      if (x.vencido) ln.venc = true;
+      String(x.ref || '').split(' ').forEach(function (r) { if (r) ln.refs[r] = 1; });
     });
     var ordem = Object.keys(gs).sort(function (a, b) { return (gs[b].r + gs[b].p) - (gs[a].r + gs[a].p); });
     var rows = ordem.map(function (k) {
-      var gr = gs[k], ns = Object.keys(gr.nomes).sort(function (a, b) { return (gr.nomes[b].r + gr.nomes[b].p) - (gr.nomes[a].r + gr.nomes[a].p); }), mostra = ns.slice(0, 12), resto = ns.slice(12);
-      var out = '<tr style="background:var(--line2)"><td><b>' + esc(k) + '</b></td><td class="n"><b>' + m(gr.r) + '</b></td><td class="n"><b>' + m(gr.p) + '</b></td><td class="n"><b>' + m(gr.r + gr.p) + '</b></td></tr>';
-      out += mostra.map(function (nmK) { var x = gr.nomes[nmK], refs = Object.keys(x.refs); return '<tr><td class="wrap small" style="padding-left:18px">' + esc(nmK) + (refs.length ? '<div class="muted">' + esc(refs.slice(0, 4).join(', ') + (refs.length > 4 ? ' +' + (refs.length - 4) : '')) + '</div>' : '') + '</td><td class="n small">' + m(x.r) + '</td><td class="n small">' + m(x.p) + '</td><td class="n small">' + m(x.r + x.p) + '</td></tr>'; }).join('');
-      if (resto.length) { var rr = 0, rp = 0; resto.forEach(function (nmK) { rr += gr.nomes[nmK].r; rp += gr.nomes[nmK].p; }); out += '<tr><td class="small muted" style="padding-left:18px">outros ' + resto.length + '</td><td class="n small">' + m(rr) + '</td><td class="n small">' + m(rp) + '</td><td class="n small">' + m(rr + rp) + '</td></tr>'; }
+      var gr = gs[k], ls = Object.keys(gr.linhas).map(function (i) { return gr.linhas[i]; }).sort(function (a, b) { return (a.data || '9999').localeCompare(b.data || '9999') || (b.r + b.p) - (a.r + a.p); });
+      var mostra = ls.slice(0, 40), resto = ls.slice(40);
+      var out = '<tr style="background:var(--line2)"><td colspan="2"><b>' + esc(k) + '</b></td><td class="n"><b>' + m(gr.r) + '</b></td><td class="n"><b>' + m(gr.p) + '</b></td><td class="n"><b>' + m(gr.r + gr.p) + '</b></td></tr>';
+      out += mostra.map(function (x) {
+        var refs = Object.keys(x.refs);
+        return '<tr><td class="small" style="white-space:nowrap">' + (x.data ? dbr(x.data) : '<span class="muted">a definir</span>') + (x.venc ? '<div><span class="badge b-warn" title="Data prevista já passou">vencido</span></div>' : '') + '</td>' +
+          '<td class="wrap small">' + esc(x.nome) + (refs.length ? '<div class="muted">' + esc(refs.slice(0, 4).join(', ') + (refs.length > 4 ? ' +' + (refs.length - 4) : '')) + '</div>' : '') + '</td>' +
+          '<td class="n small">' + m(x.r) + '</td><td class="n small">' + m(x.p) + '</td><td class="n small">' + m(x.r + x.p) + '</td></tr>';
+      }).join('');
+      if (resto.length) { var rr = 0, rp = 0; resto.forEach(function (x) { rr += x.r; rp += x.p; }); out += '<tr><td></td><td class="small muted">outros ' + resto.length + ' (refine o período)</td><td class="n small">' + m(rr) + '</td><td class="n small">' + m(rp) + '</td><td class="n small">' + m(rr + rp) + '</td></tr>'; }
       return out;
     }).join('');
-    return '<div class="card tbl"><table><thead><tr><th>' + (ent ? 'Entradas' : 'Saídas') + '</th><th class="n">Realizado</th><th class="n">Previsto</th><th class="n">Total</th></tr></thead><tbody>' + (rows || '<tr><td colspan="4" class="empty">Nada no período.</td></tr>') + '</tbody>' +
-      (rows ? '<tfoot><tr><td>Total</td><td class="n">' + m(tot.r) + '</td><td class="n">' + m(tot.p) + '</td><td class="n">' + m(tot.r + tot.p) + '</td></tr></tfoot>' : '') + '</table></div>';
+    return '<div class="card tbl"><table><thead><tr><th>Data</th><th>' + (ent ? 'Entradas' : 'Saídas') + '</th><th class="n">Realizado</th><th class="n">Previsto</th><th class="n">Total</th></tr></thead><tbody>' + (rows || '<tr><td colspan="5" class="empty">Nada no período.</td></tr>') + '</tbody>' +
+      (rows ? '<tfoot><tr><td colspan="2">Total</td><td class="n">' + m(tot.r) + '</td><td class="n">' + m(tot.p) + '</td><td class="n">' + m(tot.r + tot.p) + '</td></tr></tfoot>' : '') + '</table></div>';
   };
   return '<div class="section"><h2>Composição <span class="c">' + esc(titulo) + (sel ? ' · <a href="#" data-act="fcSel" data-k="' + esc(sel) + '">ver todo o período</a>' : '') + '</span></h2>' +
-    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:14px;align-items:start">' + lado(true) + lado(false) + '</div></div>';
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:14px;align-items:start">' + lado(true) + lado(false) + '</div></div>';
 }
 
 /* MOTOR-INICIO — motor de conciliação bancária (roda no navegador) */
