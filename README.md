@@ -1,4 +1,4 @@
-# Klava Private Label — versão Supabase + GitHub - 
+# Klava Private Label — versão Supabase + GitHub
 
 Sistema de controle das operações de Private Label da Klava no exterior, com login e senha.
 
