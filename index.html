@@ -385,6 +385,8 @@
   function erroBanco(e, nome) {
     var m = (e && e.message) || String(e), c = e && e.code;
     if (c === '23505') { var k = /\((\w+)\)=\(([^)]*)\)/.exec(e.details || ''); return (k ? (ROT[k[1]] || k[1]) + ' "' + k[2] + '"' : 'Registro') + ' já existe.'; }
+    if (c === '23503' && /update or delete/i.test(m)) { var tb = (m.match(/on table "(\w+)"/g) || []).pop(), nmT = { projetos: 'projetos', pedidos: 'pedidos', documentos: 'documentos', lancamentos: 'lançamentos', custos: 'custos', conciliacoes: 'conciliações', extrato: 'movimentos do extrato' }[tb ? tb.replace(/on table "|"/g, '') : ''];
+      return 'Não é possível excluir: ainda existem ' + (nmT || 'registros') + ' vinculados a este cadastro.'; }
     if (c === '23503') return /update or delete/i.test(m) ? 'Não é possível excluir: existem registros vinculados a este cadastro.' : 'Cadastro relacionado não encontrado (cliente, fornecedor, projeto ou pedido).';
     if (c === '23502') { var col = /column "([^"]+)"/.exec(m); return 'Preencha os campos obrigatórios' + (col ? ' (campo ' + col[1] + ')' : '') + '.'; }
     if (c === '23514') return /realizado_com_data/.test(m) ? 'Lançamento realizado precisa de data.' : /pagamento_com_fornecedor/.test(m) ? 'Pagamento precisa do fornecedor.' : /valor/.test(m) ? 'O valor deve ser maior que zero.' : 'Valor inválido.';
@@ -1883,6 +1885,24 @@ function uploadFiles(files, meta) {
 }
 
 /* --- campos --- */
+/** O que ainda aponta para um cliente/fornecedor/projeto (para explicar por que não dá para excluir). */
+function vinculosDe(t, id) {
+  var d = S.d, out = [], lista = function (rot, arr, campo) { if (arr.length) out.push(arr.length + ' ' + rot + ' (' + arr.slice(0, 4).map(function (x) { return x[campo]; }).join(', ') + (arr.length > 4 ? '…' : '') + ')'); };
+  if (t === 'Clientes') {
+    var c = d.Clientes.filter(function (x) { return String(x.id) === String(id); })[0]; if (!c) return out;
+    lista('projeto(s)', d.Projetos.filter(function (x) { return x.cliente === c.nome; }), 'codigo');
+    lista('pedido(s)', d.Pedidos.filter(function (x) { return x.cliente === c.nome; }), 'codigo');
+    lista('documento(s)', d.Documentos.filter(function (x) { return x.cliente === c.nome || (x.entidade === 'Cliente' && String(x.ref_id) === String(c.id)); }), 'nome_arquivo');
+  } else if (t === 'Fornecedores') {
+    var f = d.Fornecedores.filter(function (x) { return String(x.id) === String(id); })[0]; if (!f) return out;
+    lista('custo(s)', d.Custos.filter(function (x) { return x.fornecedor === f.nome; }), 'pedido');
+    lista('lançamento(s)', d.Lancamentos.filter(function (x) { return x.fornecedor === f.nome; }), 'pedido');
+  } else if (t === 'Projetos') {
+    var pj = d.Projetos.filter(function (x) { return String(x.id) === String(id); })[0]; if (!pj) return out;
+    lista('pedido(s)', d.Pedidos.filter(function (x) { return x.projeto === pj.codigo; }), 'codigo');
+  }
+  return out;
+}
 function bancos() { return (S.d.config.bancos && S.d.config.bancos.length) ? S.d.config.bancos : ['MERCURY', 'SANTANDER', 'ITAÚ', 'PREXX']; }
 function cliOpts() { return uniq(S.d.Clientes.map(function (c) { return c.nome; })); }
 function fornOpts() { return uniq(S.d.Fornecedores.map(function (c) { return c.nome; })); }
@@ -2214,6 +2234,8 @@ var ACT = {
   },
   del: function (ds) {
     var nomes = { Lancamentos: 'este lançamento', Custos: 'este custo', Documentos: 'o registro deste documento (o arquivo permanece no Drive)', Pedidos: 'este pedido', Clientes: 'este cliente', Fornecedores: 'este fornecedor', Projetos: 'este projeto' };
+    var vinc = vinculosDe(ds.t, ds.id);
+    if (vinc.length) { toast('Não dá para excluir: está vinculado a ' + vinc.join('; ') + '. Exclua ou troque esses registros antes.', true); return; }
     if (!confirm('Excluir ' + (nomes[ds.t] || 'o registro') + '? ' + ds.id)) return;
     busy(true, 'Excluindo…');
     run('deleteRecord', ds.t, ds.id).then(function () { busy(false); toast('Excluído.'); if (ds.t === 'Pedidos') closeDrawer(); load(); }).catch(function (e) { busy(false); toast(e, true); });
