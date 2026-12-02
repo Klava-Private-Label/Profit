@@ -89,6 +89,18 @@
   .card{overflow-x:hidden}
   main>.card.tbl{margin-bottom:0}
   .tbl.short{max-height:360px;min-height:0}
+  .tbl.fc td.fcv,.tbl.fc th.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tbl.fc td.fcdt{white-space:nowrap;font-weight:600} .tbl.fc td.fcdt.in{padding-left:26px;font-weight:500}
+  .tbl.fc .tri{display:inline-block;width:14px;color:var(--muted);font-size:10px}
+  .tbl.fc tr.fcm>td{background:#f6f7f9} .tbl.fc td.fct{font-weight:700}
+  .tbl.fc tr.fut>td{font-style:italic;color:var(--muted)} .tbl.fc tr.fut>td.neg{color:var(--neg)}
+  .tbl.fc tr.hoje>td{background:#fff8f6} .tbl.fc tr.hoje>td:first-child{box-shadow:inset 3px 0 0 var(--neg)}
+  .tbl.fc tr.negd>td{background:#fdecec} .tbl.fc tr.aberto>td{background:#eef2f8}
+  .tbl.fc tr.fcsep>td{border-top:2px dashed #c9d1dd;font-size:10.5px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);padding:4px 10px;background:#fff}
+  .tbl.fc tr.fcdet>td{background:#f8fafc;padding:6px 10px 10px 30px}
+  .tbl.fc table.fcmov{background:#fff;border:1px solid var(--line);border-radius:6px} .tbl.fc table.fcmov td{padding:6px 8px;font-style:normal;color:inherit}
+  @media (max-width:760px){ .tbl.fc thead th:not(:first-child):not(:nth-last-child(3)),.tbl.fc tr.fcd>td:not(:first-child):not(:nth-last-child(3)),.tbl.fc tr.fcm>td:not(:first-child):not(:nth-last-child(3)){display:none}
+    .tbl.fc td.fcdt{white-space:normal} .tbl.fc tr.fcdet>td{padding:6px} .tbl.fc table.fcmov td:nth-child(1),.tbl.fc table.fcmov td:nth-child(3){display:none} .tbl.fc table.fcmov td{width:auto!important} .tbl.fc table.fcmov .badge{white-space:normal} }
   .muted{color:var(--muted)}
   .small{font-size:12px}
   .neg{color:var(--neg)} .pos{color:var(--pos)}
@@ -658,7 +670,6 @@ function render() {
   $('#main').innerHTML = v();
   bindView();
 }
-window.addEventListener('resize', function () { if (S.view !== 'fluxo' || $('#modal.on')) return; clearTimeout(S._rz); S._rz = setTimeout(render, 250); });
 function go(view, filters) { S.view = view; S.f[view] = Object.assign({}, S.f[view] || {}, filters || {}); render(); }
 function fv(view, k, def) { return (S.f[view] || {})[k] !== undefined ? S.f[view][k] : (def || ''); }
 function bindFilters(view) {
@@ -1052,46 +1063,34 @@ function vBanco() {
   return h;
 }
 
-/* ======================= FLUXO DE CAIXA ======================= */
+/* ======================= FLUXO DE CAIXA (visão de extrato diário por banco) ======================= */
 var FC_MES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+var FC_SEM_BANCO = 'Sem banco';
 function fcIso(t) { var p = function (n) { return ('0' + n).slice(-2); }; return t.getFullYear() + '-' + p(t.getMonth() + 1) + '-' + p(t.getDate()); }
 function fcHoje() { return fcIso(new Date()); }
-function fcChave(data, g) {
-  if (!data) return '~';
-  if (g === 'dia') return data;
-  if (g === 'semana') { var t = new Date(data + 'T12:00:00'); t.setDate(t.getDate() - (t.getDay() + 6) % 7); return fcIso(t); }
-  return data.slice(0, 7);
-}
-function fcProx(k, g) {
-  if (g === 'mes') { var y = +k.slice(0, 4), mo = +k.slice(5, 7) + 1; if (mo > 12) { mo = 1; y++; } return y + '-' + ('0' + mo).slice(-2); }
-  var t = new Date(k + 'T12:00:00'); t.setDate(t.getDate() + (g === 'semana' ? 7 : 1)); return fcIso(t);
-}
-function fcRotulo(k, g) {
-  if (k === '~') return 'Sem data definida';
-  if (g === 'mes') return FC_MES[+k.slice(5, 7) - 1] + '/' + k.slice(0, 4);
-  if (g === 'semana') { var f = new Date(k + 'T12:00:00'); f.setDate(f.getDate() + 6); return dbr(k).slice(0, 5) + ' a ' + dbr(fcIso(f)).slice(0, 5) + '/' + k.slice(2, 4); }
-  return dbr(k);
-}
-/** Todos os movimentos do fluxo: realizado (extrato do banco quando houver; senão os lançamentos realizados) + previsto (lançamentos previstos). */
+function fcMais(dia, n) { var t = new Date(dia + 'T12:00:00'); t.setDate(t.getDate() + n); return fcIso(t); }
+function fcDiaTxt(dia) { return dia.slice(8, 10) + ' ' + FC_MES[+dia.slice(5, 7) - 1].toLowerCase(); }
+function fcMesTxt(k) { return FC_MES[+k.slice(5, 7) - 1] + ' ' + k.slice(0, 4); }
+/** Movimentos do fluxo: realizado (extrato importado do banco; nos bancos sem extrato, lançamentos realizados) + previsto (lançamentos previstos). */
 function fcItens() {
   var d = S.d, hoje = fcHoje(), it = [], ab = {}, ult = {};
   d.Saldos.forEach(function (x) { ab[x.id] = x; });
   d.Extrato.forEach(function (e) {
     var a = ab[e.banco]; if (a && e.data < a.data) return;
     if (!ult[e.banco] || e.data > ult[e.banco]) ult[e.banco] = e.data;
-    var v = Number(e.valor) || 0, x = { data: e.data, banco: e.banco, valor: v, prev: false, ref: '', cli: '', nome: e.descricao };
+    var v = Number(e.valor) || 0, x = { data: e.data, banco: e.banco, valor: v, prev: false, ref: '', cli: '', nome: e.descricao, desc: e.detalhe || '' };
     if (e.situacao === 'Conciliado') {
       var ls = (d.concByExt[e.id] || []).map(function (i) { return d.lancById[i]; }).filter(Boolean);
-      x.grupo = v >= 0 ? 'Recebimentos de clientes' : 'Pagamentos a fornecedores';
-      if (ls.length) { x.nome = contraparte(ls[0]) || e.descricao; x.ref = uniq(ls.map(function (l) { return l.pedido; })).join(' '); x.cli = clienteDe(ls[0].pedido); }
-    } else if (e.situacao === 'Classificado') { x.grupo = e.tipo === 'Transferência' ? 'Transferências' : 'Despesas'; x.nome = e.categoria || 'Sem categoria'; }
-    else if (e.situacao === 'Ignorado') x.grupo = 'Outros movimentos';
-    else x.grupo = 'A conciliar no extrato';
+      x.grupo = 'Operação';
+      if (ls.length) { x.nome = contraparte(ls[0]) || e.descricao; x.desc = uniq(ls.map(function (l) { return l.parcela; })).join(', '); x.ref = uniq(ls.map(function (l) { return l.pedido; })).join(' '); x.cli = clienteDe(ls[0].pedido); }
+    } else if (e.situacao === 'Classificado') { x.grupo = e.tipo === 'Transferência' ? 'Transferência' : 'Despesa'; x.desc = (e.categoria || 'Sem categoria') + ' · ' + e.descricao; x.nome = e.categoria || e.descricao; }
+    else if (e.situacao === 'Ignorado') x.grupo = 'Ignorado';
+    else x.grupo = 'A conciliar';
     it.push(x);
   });
   d.Lancamentos.forEach(function (l) {
     var rec = l.natureza === 'Recebimento', v = (Number(l.valor) || 0) * (rec ? 1 : -1);
-    var x = { banco: l.banco || '', valor: v, ref: l.pedido, cli: clienteDe(l.pedido), grupo: rec ? 'Recebimentos de clientes' : 'Pagamentos a fornecedores', nome: contraparte(l) || l.pedido };
+    var x = { banco: l.banco || FC_SEM_BANCO, valor: v, ref: l.pedido, cli: clienteDe(l.pedido), grupo: 'Operação', nome: contraparte(l) || l.pedido, desc: (rec ? 'Recebimento' : 'Pagamento') + (l.parcela ? ' · ' + l.parcela : '') };
     if (l.situacao === 'Realizado') {
       if (!l.data) return;
       if (ult[l.banco] && (l.data <= ult[l.banco] || d.concByLanc[l.id])) return;   // já está no extrato importado desse banco
@@ -1105,140 +1104,115 @@ function fcItens() {
   });
   return { itens: it, aberturas: ab };
 }
-function vFluxo() {
-  var d = S.d, F = function (k, def) { return fv('fluxo', k, def); }, g = F('g', 'mes'), modo = F('modo', 'ambos'), bk = F('banco'), cli = F('cliente'), q = F('q').toUpperCase().trim();
+/** Calcula o extrato dia a dia: saldo de cada banco e total ao fim de cada dia. */
+function fcCalc() {
+  var d = S.d, F = function (k, def) { return fv('fluxo', k, def); }, modo = F('modo', 'ambos'), bk = F('banco'), cli = F('cliente'), q = F('q').toUpperCase().trim();
   var hoje = fcHoje(), proj = !!(cli || q), base = fcItens();
   var itens = base.itens.filter(function (x) {
-    if (bk && (x.banco || 'SEM BANCO') !== bk) return false;
+    if (bk && x.banco !== bk) return false;
     if (modo === 'real' && x.prev) return false;
     if (modo === 'prev' && !x.prev) return false;
     if (cli && x.cli !== cli) return false;
-    if (q && (x.ref + ' ' + x.nome + ' ' + x.cli).toUpperCase().indexOf(q) < 0) return false;
+    if (q && (x.ref + ' ' + x.nome + ' ' + x.cli + ' ' + x.desc).toUpperCase().indexOf(q) < 0) return false;
     return true;
   });
-  // saldo inicial: saldos de abertura (só na visão da conta inteira) + o que vem antes do "de"
-  var si = 0;
-  if (!proj && modo !== 'prev') Object.keys(base.aberturas).forEach(function (b) { if (!bk || bk === b) si += Number(base.aberturas[b].valor) || 0; });
-  var de = F('de'), ate = F('ate'), per = {}, ks = [];
-  itens.forEach(function (x) {
-    if (x.data && de && x.data < de) { si += x.valor; return; }
-    if (x.data && ate && x.data > ate) return;
-    if (!x.data && ate) return;
-    var k = fcChave(x.data, g), p = per[k] = per[k] || { k: k, er: 0, ep: 0, sr: 0, sp: 0, itens: [] };
-    if (x.valor >= 0) { if (x.prev) p.ep += x.valor; else p.er += x.valor; } else { if (x.prev) p.sp -= x.valor; else p.sr -= x.valor; }
-    p.itens.push(x);
-  });
-  if (!proj && modo !== 'prev' && !de) Object.keys(base.aberturas).forEach(function (b) { if (!bk || bk === b) { var k0 = fcChave(base.aberturas[b].data, g); per[k0] = per[k0] || { k: k0, er: 0, ep: 0, sr: 0, sp: 0, itens: [] }; } });   // começa no mês do saldo de abertura
-  ks = Object.keys(per).filter(function (k) { return k !== '~'; }).sort();
-  if (ks.length && g !== 'dia') { var cheio = [], k = ks[0]; while (k <= ks[ks.length - 1] && cheio.length < 600) { cheio.push(k); k = fcProx(k, g); } ks = cheio; }
-  if (per['~']) ks.push('~');
-  var kHoje = fcChave(hoje, g), saldo = si, minS = null, linhas = ks.map(function (k) {
-    var p = per[k] || { k: k, er: 0, ep: 0, sr: 0, sp: 0, itens: [] }; p.ini = saldo; saldo += p.er + p.ep - p.sr - p.sp; p.fim = saldo;
-    if ((k >= kHoje || k === '~') && (minS === null || p.fim < minS.fim)) minS = p;
-    return p;
-  });
-  var real = si + itens.reduce(function (a, x) { return a + (!x.prev && (!ate || x.data <= ate) && (!de || x.data >= de) ? x.valor : 0); }, 0);
-  var aRec = 0, aPag = 0, venc = { n: 0, v: 0 };
-  itens.forEach(function (x) { if (!x.prev || (ate && x.data && x.data > ate) || (de && x.data && x.data < de)) return; if (x.valor >= 0) aRec += x.valor; else aPag -= x.valor; if (x.vencido) { venc.n++; venc.v += x.valor; } });
+  var sal = {}, bancosL = {}, ini = null;
+  if (!proj && modo !== 'prev') Object.keys(base.aberturas).forEach(function (b) { if (bk && bk !== b) return; var a = base.aberturas[b]; sal[b] = Number(a.valor) || 0; bancosL[b] = 1; if (!ini || a.data < ini) ini = a.data; });
+  var porDia = {}, semData = [];
+  itens.forEach(function (x) { bancosL[x.banco] = 1; if (!x.data) { semData.push(x); return; } (porDia[x.data] = porDia[x.data] || []).push(x); if (!ini || x.data < ini) ini = x.data; });
+  var bancos = Object.keys(bancosL).sort(function (a, b) { return (a === FC_SEM_BANCO) - (b === FC_SEM_BANCO) || a.localeCompare(b); });
+  bancos.forEach(function (b) { sal[b] = sal[b] || 0; });
+  var datas = Object.keys(porDia).sort(), fim = datas.length ? datas[datas.length - 1] : hoje; if (fim < hoje) fim = hoje; if (!ini || ini > hoje) ini = ini || hoje;
+  var dias = [], neg = null, negB = {}, cont = 0;
+  for (var dia = ini; dia <= fim && cont < 2000; dia = fcMais(dia, 1), cont++) {
+    var its = porDia[dia] || [], ent = 0, sai = 0;
+    its.forEach(function (x) { sal[x.banco] += x.valor; if (x.valor >= 0) ent += x.valor; else sai -= x.valor; });
+    var tot = bancos.reduce(function (a, b) { return a + sal[b]; }, 0), r = { dia: dia, sal: {}, tot: tot, ent: ent, sai: sai, itens: its };
+    bancos.forEach(function (b) { r.sal[b] = sal[b]; if (dia >= hoje && sal[b] < -0.005 && !negB[b] && b !== FC_SEM_BANCO) negB[b] = dia; });
+    if (!proj && dia >= hoje && tot < -0.005 && !neg) neg = r;
+    dias.push(r);
+  }
+  var sd = null;
+  if (semData.length) {
+    var e2 = 0, s2 = 0; semData.forEach(function (x) { sal[x.banco] += x.valor; if (x.valor >= 0) e2 += x.valor; else s2 -= x.valor; });
+    sd = { dia: '~', sal: {}, tot: bancos.reduce(function (a, b) { return a + sal[b]; }, 0), ent: e2, sai: s2, itens: semData }; bancos.forEach(function (b) { sd.sal[b] = sal[b]; });
+  }
+  return { dias: dias, semData: sd, bancos: bancos, neg: neg, negB: negB, hoje: hoje, proj: proj, itens: itens, modo: modo };
+}
+function vFluxo() {
+  var F = function (k, def) { return fv('fluxo', k, def); }, c = fcCalc(), hoje = c.hoje, dias = c.dias, B = c.bancos, ver = F('ver', 'mov');
+  S.fcAbre = S.fcAbre || {}; S.fcCalc = c;
+  var hj = dias.filter(function (r) { return r.dia === hoje; })[0] || dias[dias.length - 1], ult = c.semData || dias[dias.length - 1];
+  var aRec = 0, aPag = 0, venc = 0; c.itens.forEach(function (x) { if (!x.prev) return; if (x.valor >= 0) aRec += x.valor; else aPag -= x.valor; if (x.vencido) venc++; });
   var kpi = function (l, v, s, cls) { return '<div class="card kpi"><div class="l">' + l + '</div><div class="v ' + (cls || '') + '">' + v + '</div><div class="s">' + s + '</div></div>'; };
-  var h = '<div class="top"><h1>Fluxo de caixa</h1><span class="muted">' + (proj ? 'visão do projeto · ' : '') + ks.length + ' período(s)</span><div class="grow"></div><button class="btn" data-act="exportFluxo">⤓ Exportar CSV</button></div>';
+  var negTxt = Object.keys(c.negB).map(function (b) { return esc(b) + ' em ' + dbr(c.negB[b]).slice(0, 5); });
+  var h = '<div class="top"><h1>Fluxo de caixa</h1><span class="muted">' + (c.proj ? 'visão do projeto (resultado acumulado)' : 'saldo diário por banco') + '</span><div class="grow"></div><button class="btn" data-act="exportFluxo">⤓ Exportar CSV</button></div>';
   h += '<div class="grid kpis row" style="--n:5;margin-bottom:14px">' +
-    kpi(proj ? 'Resultado realizado' : 'Saldo realizado', mt(real), proj ? 'recebido − pago até hoje' : 'abertura + movimentos já ocorridos', real < 0 ? 'db-t' : 'cr-t') +
-    kpi('A receber (previsto)', mt(aRec), 'lançamentos previstos de clientes', 'cr-t') +
-    kpi('A pagar (previsto)', mt(aPag), (venc.n ? '<span class="neg">' + venc.n + ' previsto(s) com data vencida, contados em ' + dbr(hoje) + '</span>' : 'lançamentos previstos a fornecedores'), 'db-t') +
-    kpi(proj ? 'Resultado projetado' : 'Saldo projetado', mt(saldo), 'ao fim do período', saldo < 0 ? 'db-t' : 'cr-t') +
-    kpi('Menor saldo projetado', minS ? mt(minS.fim) : '–', minS ? 'em ' + fcRotulo(minS.k, g) + (minS.fim < 0 ? ' · <span class="neg">fica negativo</span>' : '') : 'sem períodos futuros', minS && minS.fim < 0 ? 'db-t' : '') + '</div>';
-  var bkOpts = uniq(base.itens.map(function (x) { return x.banco || 'SEM BANCO'; }));
+    kpi(c.proj ? 'Resultado até hoje' : 'Saldo hoje', hj ? mt(hj.tot) : '–', dbr(hoje), hj && hj.tot < 0 ? 'db-t' : 'cr-t') +
+    (c.proj ? '' : kpi('Conta fica negativa', c.neg ? dbr(c.neg.dia) : 'Não fica', c.neg ? 'saldo total de ' + mt(c.neg.tot) + ' · <a href="#" data-act="fcIr" data-k="' + c.neg.dia + '">ver o dia</a>' : (negTxt.length ? '' : 'saldo total fica positivo em todo o período'), c.neg ? 'db-t' : 'cr-t').replace('<div class="s">', '<div class="s">' + (negTxt.length ? '<span class="neg">Por banco: ' + negTxt.join(' · ') + '</span><br>' : ''))) +
+    kpi('A receber (previsto)', mt(aRec), 'lançamentos previstos', 'cr-t') +
+    kpi('A pagar (previsto)', mt(aPag), venc ? '<span class="neg">' + venc + ' vencido(s), contados hoje</span>' : 'lançamentos previstos', 'db-t') +
+    kpi(c.proj ? 'Resultado projetado' : 'Saldo projetado', ult ? mt(ult.tot) : '–', ult ? (ult.dia === '~' ? 'incluindo os previstos sem data' : 'em ' + dbr(ult.dia)) : '', ult && ult.tot < 0 ? 'db-t' : 'cr-t') + '</div>';
+  var bkOpts = uniq(fcItens().itens.map(function (x) { return x.banco; }).concat(Object.keys(S.d.Saldos.reduce(function (a, s) { a[s.id] = 1; return a; }, {})))).sort();
   h += '<div class="filters"><input type="search" placeholder="Pedido, fornecedor ou categoria…" data-f="q" value="' + esc(F('q')) + '">' +
-    '<select data-f="g">' + opt([{ v: 'mes', t: 'Por mês' }, { v: 'semana', t: 'Por semana' }, { v: 'dia', t: 'Por dia' }], g) + '</select>' +
-    '<select data-f="modo">' + opt([{ v: 'ambos', t: 'Realizado + previsto' }, { v: 'real', t: 'Só realizado' }, { v: 'prev', t: 'Só previsto' }], modo) + '</select>' +
-    '<select data-f="banco">' + opt(bkOpts, bk, 'Todos os bancos') + '</select>' +
-    '<select data-f="cliente">' + opt(cliOpts(), cli, 'Todos os clientes') + '</select>' +
-    '<label class="small muted">de <input type="date" data-f="de" value="' + esc(de) + '" style="min-width:0"></label><label class="small muted">até <input type="date" data-f="ate" value="' + esc(ate) + '" style="min-width:0"></label>' +
+    '<select data-f="modo">' + opt([{ v: 'ambos', t: 'Realizado + previsto' }, { v: 'real', t: 'Só realizado' }, { v: 'prev', t: 'Só previsto' }], c.modo) + '</select>' +
+    '<select data-f="banco">' + opt(bkOpts, F('banco'), 'Todos os bancos') + '</select>' +
+    '<select data-f="cliente">' + opt(cliOpts(), F('cliente'), 'Todos os clientes') + '</select>' +
+    '<select data-f="ver">' + opt([{ v: 'mov', t: 'Só dias com movimento' }, { v: 'todos', t: 'Todos os dias' }], ver) + '</select>' +
     (Object.keys(S.f.fluxo || {}).some(function (k) { return S.f.fluxo[k]; }) ? '<button class="btn ghost" data-act="limparFiltros" data-v="fluxo">Limpar</button>' : '') + '</div>';
-  if (!linhas.length) return h + '<div class="card muted" style="padding:28px;text-align:center">Nenhum movimento com esses filtros.</div>';
-  h += fcGrafico(linhas.filter(function (p) { return p.k !== '~'; }), g, kHoje);
-  var sel = S.fcSel && per[S.fcSel] ? S.fcSel : '';
-  h += '<div class="card tbl" style="margin-top:14px"><table><thead><tr><th>Período</th><th class="n">Saldo inicial</th><th class="n">Entradas</th><th class="n">Saídas</th><th class="n">Líquido</th><th class="n">Saldo final</th></tr></thead><tbody>' +
-    linhas.map(function (p) {
-      var fut = p.k !== '~' && p.k > kHoje, atual = p.k === kHoje, liq = p.er + p.ep - p.sr - p.sp;
-      var sub = function (r, pv) { return r && pv ? '<div class="small muted">real ' + m(r) + ' · prev. ' + m(pv) + '</div>' : pv ? '<div class="small muted">previsto</div>' : ''; };
-      return '<tr class="click' + (sel === p.k ? ' sel' : '') + '" data-act="fcSel" data-k="' + p.k + '" style="' + (fut || p.k === '~' ? 'background:#fafbfc' : '') + (sel === p.k ? ';box-shadow:inset 3px 0 0 var(--navy)' : '') + '"><td><b>' + fcRotulo(p.k, g) + '</b>' + (atual ? ' <span class="badge b-info">atual</span>' : fut ? ' <span class="badge">projeção</span>' : '') + '</td>' +
-        '<td class="n">' + m(p.ini) + '</td><td class="n cr-t">' + m(p.er + p.ep) + sub(p.er, p.ep) + '</td><td class="n db-t">' + m(p.sr + p.sp) + sub(p.sr, p.sp) + '</td>' +
-        '<td class="n">' + m(liq) + '</td><td class="n"><b class="' + (p.fim < 0 ? 'neg' : '') + '">' + m(p.fim) + '</b></td></tr>';
-    }).join('') + '</tbody><tfoot><tr><td>Total</td><td class="n">' + m(si) + '</td><td class="n cr-t">' + m(linhas.reduce(function (a, p) { return a + p.er + p.ep; }, 0)) + '</td><td class="n db-t">' + m(linhas.reduce(function (a, p) { return a + p.sr + p.sp; }, 0)) + '</td><td class="n">' + m(saldo - si) + '</td><td class="n">' + m(saldo) + '</td></tr></tfoot></table></div>';
-  h += '<p class="small muted" style="margin-top:6px">Realizado: extrato importado do banco (desde o saldo de abertura) e, nos bancos sem extrato, os lançamentos realizados. Previsto: lançamentos previstos dos pedidos; os que já venceram entram na data de hoje. Clique num período para ver a composição.</p>';
-  h += fcComposicao(sel ? per[sel].itens : linhas.reduce(function (a, p) { return a.concat(p.itens); }, []), sel ? fcRotulo(sel, g) : 'todo o período', sel);
-  S.fcLinhas = linhas.map(function (p) { return [fcRotulo(p.k, g), p.ini, p.er, p.ep, p.sr, p.sp, p.fim]; });
+  if (!dias.length) return h + '<div class="card muted" style="padding:28px;text-align:center">Nenhum movimento com esses filtros.</div>';
+  // meses passados (e os distantes no futuro) ficam agrupados; mês atual e os 2 seguintes, dia a dia
+  var mesHoje = hoje.slice(0, 7), limite = fcMais(hoje, 62).slice(0, 7), nCols = B.length + 4;
+  var cel = function (v, fut) { return '<td class="n fcv' + (v < -0.005 ? ' neg' : '') + '">' + (Math.abs(v) < 0.005 ? '<span class="muted">' + m(0) + '</span>' : m(v)) + '</td>'; };
+  var linhaDia = function (r, dentro) {
+    var fut = r.dia !== '~' && r.dia > hoje, aberto = S.fcAbre[r.dia], negD = c.neg && c.neg.dia === r.dia;
+    var cls = 'click fcd' + (fut ? ' fut' : '') + (r.dia === hoje ? ' hoje' : '') + (negD ? ' negd' : '') + (aberto ? ' aberto' : '');
+    var out = '<tr class="' + cls + '" data-act="fcDia" data-k="' + r.dia + '" id="fc-' + r.dia + '"><td class="fcdt' + (dentro ? ' in' : '') + '">' + (r.itens.length ? '<span class="tri">' + (aberto ? '▾' : '▸') + '</span>' : '<span class="tri"></span>') +
+      (r.dia === '~' ? 'Sem data' : fcDiaTxt(r.dia)) + (r.dia === hoje ? ' <span class="badge b-info">hoje</span>' : '') + (negD ? ' <span class="badge b-db">fica negativa</span>' : '') + Object.keys(c.negB).filter(function (b) { return c.negB[b] === r.dia; }).map(function (b) { return ' <span class="badge b-warn">' + esc(b) + ' negativa</span>'; }).join('') + '</td>' +
+      B.map(function (b) { return cel(r.sal[b], fut); }).join('') + '<td class="n fcv fct' + (r.tot < -0.005 ? ' neg' : ' pos') + '">' + m(r.tot) + '</td>' +
+      '<td class="n fcv pos">' + (r.ent ? '+' + m(r.ent) : '<span class="muted">–</span>') + '</td><td class="n fcv neg">' + (r.sai ? '−' + m(r.sai) : '<span class="muted">–</span>') + '</td></tr>';
+    if (aberto && r.itens.length) out += '<tr class="fcdet"><td colspan="' + nCols + '">' + fcDetalhe(r.itens) + '</td></tr>';
+    return out;
+  };
+  var rows = '', grupo = null, flushMes = function () {
+    if (!grupo) return; var g = grupo, k = g.k, aberto = S.fcAbre['m' + k], fut = k > mesHoje, ult = g.dias[g.dias.length - 1], temNeg = c.neg && c.neg.dia.slice(0, 7) === k;
+    rows += '<tr class="click fcm' + (fut ? ' fut' : '') + '" data-act="fcMes" data-k="' + k + '" id="fc-m' + k + '"><td class="fcdt"><span class="tri">' + (aberto ? '▾' : '▸') + '</span><b>' + fcMesTxt(k) + '</b>' + (temNeg ? ' <span class="badge b-db">fica negativa</span>' : '') + '</td>' +
+      B.map(function (b) { return cel(ult.sal[b], fut); }).join('') + '<td class="n fcv fct' + (ult.tot < -0.005 ? ' neg' : ' pos') + '"><b>' + m(ult.tot) + '</b></td>' +
+      '<td class="n fcv pos">' + (g.ent ? '+' + m(g.ent) : '<span class="muted">–</span>') + '</td><td class="n fcv neg">' + (g.sai ? '−' + m(g.sai) : '<span class="muted">–</span>') + '</td></tr>';
+    if (aberto) g.dias.forEach(function (r) { if (ver === 'todos' || r.itens.length) rows += linhaDia(r, true); });
+    grupo = null;
+  };
+  var marcouFut = false;
+  dias.forEach(function (r) {
+    var k = r.dia.slice(0, 7);
+    if (k < mesHoje || k > limite) {
+      if (!grupo || grupo.k !== k) { flushMes(); grupo = { k: k, dias: [], ent: 0, sai: 0 }; }
+      grupo.dias.push(r); grupo.ent += r.ent; grupo.sai += r.sai; return;
+    }
+    flushMes();
+    if (ver === 'todos' || r.itens.length || r.dia === hoje || (c.neg && c.neg.dia === r.dia)) {
+      if (r.dia > hoje && !marcouFut) { marcouFut = true; rows += '<tr class="fcsep"><td colspan="' + nCols + '">Projeção · a partir de ' + dbr(fcMais(hoje, 1)) + '</td></tr>'; }
+      rows += linhaDia(r, false);
+    }
+  });
+  flushMes();
+  if (c.semData) rows += linhaDia(c.semData, false);
+  h += '<div class="card tbl fc"><table><thead><tr><th>Data</th>' + B.map(function (b) { return '<th class="n fcb">' + esc(b) + '</th>'; }).join('') + '<th class="n">' + (c.proj ? 'Acumulado' : 'Saldo total') + '</th><th class="n">Entradas do dia</th><th class="n">Saídas do dia</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  h += '<p class="small muted" style="margin-top:6px">Saldo ao fim de cada dia. Realizado: extrato importado do banco (desde o saldo de abertura) e, nos bancos sem extrato, os lançamentos realizados. Previsto: lançamentos previstos dos pedidos (vencidos entram hoje). Clique no dia para ver os movimentos; no mês, para abrir os dias.</p>';
   return h;
 }
-function fcGrafico(ls, g, kHoje) {
-  if (!ls.length) return '';
-  var main = $('#main'), W = Math.max(300, Math.floor((main ? main.clientWidth : 1000) - 2 * 30 - 28)), H = 280, pl = 52, pr = 12, pt = 22, pb = 26, n = ls.length, bw = (W - pl - pr) / n;
-  var vals = [0]; ls.forEach(function (p) { vals.push(p.er + p.ep, -(p.sr + p.sp), p.fim); });
-  var mx = Math.max.apply(null, vals), mn = Math.min.apply(null, vals);
-  // escala "redonda" com o zero sempre como linha de grade
-  var bruto = (mx - mn) / 5 || 1, mag = Math.pow(10, Math.floor(Math.log10(bruto))), passoV = [1, 2, 2.5, 5, 10].map(function (k) { return k * mag; }).filter(function (k) { return k >= bruto; })[0];
-  mx = Math.ceil(mx / passoV) * passoV; mn = Math.floor(mn / passoV) * passoV; if (mx === mn) mx = mn + passoV;
-  var y = function (v) { return pt + (mx - v) / (mx - mn) * (H - pt - pb); }, f = function (v) { return Math.round(v * 10) / 10; };
-  var abv = function (v) { var a = Math.abs(v); return (v < 0 ? '−' : '') + (a >= 1e6 ? (a / 1e6).toFixed(a >= 1e7 ? 0 : 1).replace('.', ',') + 'M' : a >= 1e3 ? Math.round(a / 1e3) + 'k' : Math.round(a)); };
-  var s = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" style="display:block;max-width:100%;height:auto;font-family:inherit" role="img" aria-label="Entradas, saídas e saldo por período">';
-  for (var v = mn; v <= mx + passoV / 2; v += passoV) s += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + f(y(v)) + '" y2="' + f(y(v)) + '" stroke="' + (Math.abs(v) < passoV / 2 ? '#b9c3d3' : '#eef0f3') + '"/><text x="' + (pl - 6) + '" y="' + f(y(v) + 3.5) + '" text-anchor="end" font-size="10" fill="#677385">' + abv(v) + '</text>';
-  var rotulos = bw >= 46, passo = Math.max(1, Math.ceil(n / Math.floor((W - pl) / 56))), pts = [], txt = '';
-  var rot = function (x, yy, v, cor) { return '<text x="' + f(x) + '" y="' + f(yy) + '" text-anchor="middle" font-size="9.5" font-weight="600" fill="' + cor + '">' + abv(v) + '</text>'; };
-  ls.forEach(function (p, i) {
-    var x0 = pl + i * bw, w = Math.max(1, Math.min(26, bw * 0.3)), cx = x0 + bw / 2, fut = p.k > kHoje, ent = p.er + p.ep, sai = p.sr + p.sp;
-    var barra = function (x, v1, v2, cor, op) { var a = y(Math.max(v1, v2)), b = y(Math.min(v1, v2)); return b - a > 0.2 ? '<rect x="' + f(x) + '" y="' + f(a) + '" width="' + f(w) + '" height="' + f(b - a) + '" fill="' + cor + '" opacity="' + op + '" rx="1.5"><title>' + fcRotulo(p.k, g) + ': ' + abv(v2 - v1) + '</title></rect>' : ''; };
-    if (p.k === kHoje) s += '<rect x="' + f(x0) + '" y="' + pt + '" width="' + f(bw) + '" height="' + (H - pt - pb) + '" fill="#21334d" opacity=".05"/>';
-    s += barra(cx - w - 1, 0, p.er, '#0f2f6b', 1) + barra(cx - w - 1, p.er, ent, '#0f2f6b', 0.35);
-    s += barra(cx + 1, 0, -p.sr, '#7f1414', 1) + barra(cx + 1, -p.sr, -sai, '#7f1414', 0.35);
-    if (rotulos) {
-      if (ent) txt += rot(cx - w / 2 - 1, y(ent) - 4, ent, p.ep && !p.er ? '#6f82a8' : '#0f2f6b');
-      if (sai) txt += rot(cx + w / 2 + 1, y(-sai) + 11, sai, p.sp && !p.sr ? '#b07a7a' : '#7f1414');
-    }
-    if (i % passo === 0) s += '<text x="' + f(cx) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="' + (fut ? '#9aa4b3' : '#677385') + '">' + esc(g === 'mes' ? FC_MES[+p.k.slice(5, 7) - 1] + '/' + p.k.slice(2, 4) : dbr(p.k).slice(0, 5)) + '</text>';
-    pts.push([cx, y(p.fim), p.fim, ent ? y(ent) - 4 : null, sai ? y(-sai) + 11 : null]);
-  });
-  s += '<polyline points="' + pts.map(function (q) { return f(q[0]) + ',' + f(q[1]); }).join(' ') + '" fill="none" stroke="#c9822b" stroke-width="2"/>' +
-    pts.map(function (q) { return '<circle cx="' + f(q[0]) + '" cy="' + f(q[1]) + '" r="2.8" fill="#c9822b" stroke="#fff" stroke-width="1"/>'; }).join('');
-  if (rotulos) txt += pts.map(function (q) {
-    var yy = q[1] - 7, perto = function (a) { return a !== null && Math.abs(a - yy) < 12; };
-    if (perto(q[3]) || perto(q[4])) yy = q[1] + 15; if (perto(q[3]) || perto(q[4])) yy = q[1] - 20;   // desvia dos rótulos das barras
-    return '<text x="' + f(q[0]) + '" y="' + f(yy) + '" text-anchor="middle" font-size="9.5" font-weight="700" fill="#b06a1a" stroke="#fff" stroke-width="3" paint-order="stroke">' + abv(q[2]) + '</text>'; }).join('');
-  s += txt + '</svg>';
-  var lg = function (c, o, t) { return '<span style="display:inline-flex;align-items:center;gap:5px;margin-right:14px;color:' + c + '"><i style="display:inline-block;width:10px;height:10px;background:' + c + ';opacity:' + o + ';border-radius:2px"></i>' + t + '</span>'; };
-  return '<div class="card" style="padding:12px 14px;overflow:hidden"><div style="font-size:11px;margin-bottom:4px;font-weight:600">' + lg('#0f2f6b', 1, 'Entradas') + lg('#6f82a8', 1, 'Entradas previstas') + lg('#7f1414', 1, 'Saídas') + lg('#b07a7a', 1, 'Saídas previstas') + lg('#c9822b', 1, 'Saldo final') + '</div>' + s + '</div>';
+function fcRender(id, rolar) {
+  var tb = $('.tbl.fc'), st = tb ? tb.scrollTop : 0; render(); tb = $('.tbl.fc'); if (!tb) return;
+  var el = document.getElementById('fc-' + id);
+  if (rolar && el) tb.scrollTop = Math.max(0, el.offsetTop - 60); else tb.scrollTop = st;
 }
-function fcComposicao(itens, titulo, sel) {
-  var lado = function (ent) {
-    var gs = {}, tot = { r: 0, p: 0 };
-    itens.forEach(function (x) {
-      if ((x.valor >= 0) !== ent) return;
-      var v = Math.abs(x.valor), dt = x.prev ? (x.dataOrig || '') : x.data, gr = gs[x.grupo] = gs[x.grupo] || { r: 0, p: 0, linhas: {} };
-      var k = dt + '|' + (x.nome || '–'), ln = gr.linhas[k] = gr.linhas[k] || { data: dt, nome: x.nome || '–', r: 0, p: 0, refs: {}, venc: false };
-      if (x.prev) { gr.p += v; ln.p += v; tot.p += v; } else { gr.r += v; ln.r += v; tot.r += v; }
-      if (x.vencido) ln.venc = true;
-      String(x.ref || '').split(' ').forEach(function (r) { if (r) ln.refs[r] = 1; });
-    });
-    var ordem = Object.keys(gs).sort(function (a, b) { return (gs[b].r + gs[b].p) - (gs[a].r + gs[a].p); });
-    var rows = ordem.map(function (k) {
-      var gr = gs[k], ls = Object.keys(gr.linhas).map(function (i) { return gr.linhas[i]; }).sort(function (a, b) { return (a.data || '9999').localeCompare(b.data || '9999') || (b.r + b.p) - (a.r + a.p); });
-      var mostra = ls.slice(0, 40), resto = ls.slice(40);
-      var out = '<tr style="background:var(--line2)"><td colspan="2"><b>' + esc(k) + '</b></td><td class="n"><b>' + m(gr.r) + '</b></td><td class="n"><b>' + m(gr.p) + '</b></td><td class="n"><b>' + m(gr.r + gr.p) + '</b></td></tr>';
-      out += mostra.map(function (x) {
-        var refs = Object.keys(x.refs);
-        return '<tr><td class="small" style="white-space:nowrap">' + (x.data ? dbr(x.data) : '<span class="muted">a definir</span>') + (x.venc ? '<div><span class="badge b-warn" title="Data prevista já passou">vencido</span></div>' : '') + '</td>' +
-          '<td class="wrap small">' + esc(x.nome) + (refs.length ? '<div class="muted">' + esc(refs.slice(0, 4).join(', ') + (refs.length > 4 ? ' +' + (refs.length - 4) : '')) + '</div>' : '') + '</td>' +
-          '<td class="n small">' + m(x.r) + '</td><td class="n small">' + m(x.p) + '</td><td class="n small">' + m(x.r + x.p) + '</td></tr>';
-      }).join('');
-      if (resto.length) { var rr = 0, rp = 0; resto.forEach(function (x) { rr += x.r; rp += x.p; }); out += '<tr><td></td><td class="small muted">outros ' + resto.length + ' (refine o período)</td><td class="n small">' + m(rr) + '</td><td class="n small">' + m(rp) + '</td><td class="n small">' + m(rr + rp) + '</td></tr>'; }
-      return out;
-    }).join('');
-    return '<div class="card tbl"><table><thead><tr><th>Data</th><th>' + (ent ? 'Entradas' : 'Saídas') + '</th><th class="n">Realizado</th><th class="n">Previsto</th><th class="n">Total</th></tr></thead><tbody>' + (rows || '<tr><td colspan="5" class="empty">Nada no período.</td></tr>') + '</tbody>' +
-      (rows ? '<tfoot><tr><td colspan="2">Total</td><td class="n">' + m(tot.r) + '</td><td class="n">' + m(tot.p) + '</td><td class="n">' + m(tot.r + tot.p) + '</td></tr></tfoot>' : '') + '</table></div>';
-  };
-  return '<div class="section"><h2>Composição <span class="c">' + esc(titulo) + (sel ? ' · <a href="#" data-act="fcSel" data-k="' + esc(sel) + '">ver todo o período</a>' : '') + '</span></h2>' +
-    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:14px;align-items:start">' + lado(true) + lado(false) + '</div></div>';
+function fcDetalhe(itens) {
+  var ls = itens.slice().sort(function (a, b) { return (b.valor >= 0) - (a.valor >= 0) || Math.abs(b.valor) - Math.abs(a.valor); });
+  return '<table class="fcmov"><tbody>' + ls.map(function (x) {
+    var sit = x.prev ? '<span class="badge' + (x.vencido ? ' b-warn' : '') + '">' + (x.vencido ? 'previsto p/ ' + dbr(x.dataOrig) + ' · vencido' : 'previsto') + '</span>' : x.grupo === 'A conciliar' ? '<span class="badge b-warn">a conciliar</span>' : '<span class="badge b-pos">realizado</span>';
+    return '<tr><td class="small" style="width:110px">' + esc(x.banco) + '</td><td class="wrap"><b>' + esc(x.nome || '–') + '</b>' + (x.desc ? '<div class="small muted">' + esc(x.desc) + '</div>' : '') + '</td>' +
+      '<td class="small wrap" style="width:22%">' + esc((x.ref || '').split(' ').join(', ')) + '</td><td style="width:170px">' + sit + '</td><td class="n ' + (x.valor < 0 ? 'neg' : 'pos') + '" style="width:130px"><b>' + (x.valor < 0 ? '−' : '+') + m(Math.abs(x.valor)) + '</b></td></tr>';
+  }).join('') + '</tbody></table>';
 }
 
 /* MOTOR-INICIO — motor de conciliação bancária (roda no navegador) */
@@ -2038,8 +2012,13 @@ var ACT = {
     };
     inp.click();
   },
-  fcSel: function (ds) { S.fcSel = S.fcSel === ds.k ? '' : ds.k; render(); },
-  exportFluxo: function () { csv([['Período', 'Saldo inicial', 'Entradas realizadas', 'Entradas previstas', 'Saídas realizadas', 'Saídas previstas', 'Saldo final']].concat(S.fcLinhas || []), 'fluxo_de_caixa.csv'); },
+  fcDia: function (ds) { if (!S.fcAbre) S.fcAbre = {}; S.fcAbre[ds.k] = !S.fcAbre[ds.k]; fcRender(ds.k); },
+  fcMes: function (ds) { if (!S.fcAbre) S.fcAbre = {}; S.fcAbre['m' + ds.k] = !S.fcAbre['m' + ds.k]; fcRender('m' + ds.k); },
+  fcIr: function (ds) { S.fcAbre = S.fcAbre || {}; S.fcAbre['m' + ds.k.slice(0, 7)] = true; S.fcAbre[ds.k] = true; fcRender(ds.k, true); },
+  exportFluxo: function () {
+    var c = S.fcCalc; if (!c) return;
+    csv([['Data'].concat(c.bancos, ['Saldo total', 'Entradas do dia', 'Saídas do dia'])].concat(c.dias.concat(c.semData ? [c.semData] : []).map(function (r) { return [r.dia === '~' ? 'Sem data' : dbr(r.dia)].concat(c.bancos.map(function (b) { return r.sal[b]; }), [r.tot, r.ent, r.sai]); })), 'fluxo_de_caixa.csv');
+  },
   filtBanco: function (ds) { S.f.banco = S.f.banco || {}; S.f.banco.banco = S.f.banco.banco === (ds.b || 'SEM BANCO') ? '' : (ds.b || 'SEM BANCO'); render(); },
   exportBanco: function () {
     var rows = [['Data', 'Banco', 'Natureza', 'Pedido', 'Cliente', 'Fornecedor', 'Parcela', 'Entrada', 'Saída', 'Situação', 'Referência']];
