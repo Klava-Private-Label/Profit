@@ -1174,32 +1174,32 @@ function vFluxo() {
     if (aberto && r.itens.length) out += '<tr class="fcdet"><td colspan="' + nCols + '">' + fcDetalhe(r.itens) + '</td></tr>';
     return out;
   };
-  var rows = '', grupo = null, flushMes = function () {
-    if (!grupo) return; var g = grupo, k = g.k, aberto = S.fcAbre['m' + k], fut = k > mesHoje, ult = g.dias[g.dias.length - 1], temNeg = c.neg && c.neg.dia.slice(0, 7) === k;
-    rows += '<tr class="click fcm' + (fut ? ' fut' : '') + '" data-act="fcMes" data-k="' + k + '" id="fc-m' + k + '"><td class="fcdt"><span class="tri">' + (aberto ? '▾' : '▸') + '</span><b>' + fcMesTxt(k) + '</b>' + (temNeg ? ' <span class="badge b-db">fica negativa</span>' : '') + '</td>' +
+  var marcouFut = false, rows = '', grupo = null, flushMes = function () {
+    if (!grupo) return; var g = grupo, k = g.k, aberto = fcMesAberto(k), fut = k > mesHoje, ult = g.dias[g.dias.length - 1], temNeg = c.neg && c.neg.dia.slice(0, 7) === k;
+    rows += '<tr class="click fcm' + (fut ? ' fut' : '') + '" data-act="fcMes" data-k="' + k + '" id="fc-m' + k + '"><td class="fcdt"><span class="tri">' + (aberto ? '▾' : '▸') + '</span><b>' + fcMesTxt(k) + '</b>' + (k === mesHoje ? ' <span class="badge b-info">mês atual</span>' : '') + (temNeg ? ' <span class="badge b-db">fica negativa</span>' : '') + (aberto ? '' : Object.keys(c.negB).filter(function (b) { return c.negB[b].slice(0, 7) === k; }).map(function (b) { return ' <span class="badge b-warn">' + esc(b) + ' negativa</span>'; }).join('')) + '</td>' +
       B.map(function (b) { return cel(ult.sal[b], fut); }).join('') + '<td class="n fcv fct' + (ult.tot < -0.005 ? ' neg' : ' pos') + '"><b>' + m(ult.tot) + '</b></td>' +
       '<td class="n fcv pos">' + (g.ent ? '+' + m(g.ent) : '<span class="muted">–</span>') + '</td><td class="n fcv neg">' + (g.sai ? '−' + m(g.sai) : '<span class="muted">–</span>') + '</td></tr>';
-    if (aberto) g.dias.forEach(function (r) { if (ver === 'todos' || r.itens.length) rows += linhaDia(r, true); });
+    if (aberto) g.dias.forEach(function (r) {
+      if (!(ver === 'todos' || r.itens.length || r.dia === hoje || (c.neg && c.neg.dia === r.dia))) return;
+      if (r.dia > hoje && !marcouFut) { marcouFut = true; rows += '<tr class="fcsep"><td colspan="' + nCols + '">Projeção · a partir de ' + dbr(fcMais(hoje, 1)) + '</td></tr>'; }
+      rows += linhaDia(r, true);
+    });
     grupo = null;
   };
-  var marcouFut = false;
-  dias.forEach(function (r) {
+  dias.forEach(function (r) {   // todo mês vira um grupo que abre/fecha; o atual e os 2 seguintes começam abertos
     var k = r.dia.slice(0, 7);
-    if (k < mesHoje || k > limite) {
-      if (!grupo || grupo.k !== k) { flushMes(); grupo = { k: k, dias: [], ent: 0, sai: 0 }; }
-      grupo.dias.push(r); grupo.ent += r.ent; grupo.sai += r.sai; return;
-    }
-    flushMes();
-    if (ver === 'todos' || r.itens.length || r.dia === hoje || (c.neg && c.neg.dia === r.dia)) {
-      if (r.dia > hoje && !marcouFut) { marcouFut = true; rows += '<tr class="fcsep"><td colspan="' + nCols + '">Projeção · a partir de ' + dbr(fcMais(hoje, 1)) + '</td></tr>'; }
-      rows += linhaDia(r, false);
-    }
+    if (!grupo || grupo.k !== k) { flushMes(); grupo = { k: k, dias: [], ent: 0, sai: 0 }; }
+    grupo.dias.push(r); grupo.ent += r.ent; grupo.sai += r.sai;
   });
   flushMes();
   if (c.semData) rows += linhaDia(c.semData, false);
   h += '<div class="card tbl fc"><table><thead><tr><th>Data</th>' + B.map(function (b) { return '<th class="n fcb">' + esc(b) + '</th>'; }).join('') + '<th class="n">' + (c.proj ? 'Acumulado' : 'Saldo total') + '</th><th class="n">Entradas do dia</th><th class="n">Saídas do dia</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   h += '<p class="small muted" style="margin-top:6px">Saldo ao fim de cada dia. Realizado: extrato importado do banco (desde o saldo de abertura) e, nos bancos sem extrato, os lançamentos realizados. Previsto: lançamentos previstos dos pedidos (vencidos entram hoje). Clique no dia para ver os movimentos; no mês, para abrir os dias.</p>';
   return h;
+}
+function fcMesAberto(k) {
+  var v = (S.fcAbre || {})['m' + k]; if (v !== undefined) return v;
+  var h = fcHoje(); return k >= h.slice(0, 7) && k <= fcMais(h, 62).slice(0, 7);
 }
 function fcRender(id, rolar) {
   var tb = $('.tbl.fc'), st = tb ? tb.scrollTop : 0; render(); tb = $('.tbl.fc'); if (!tb) return;
@@ -2013,7 +2013,7 @@ var ACT = {
     inp.click();
   },
   fcDia: function (ds) { if (!S.fcAbre) S.fcAbre = {}; S.fcAbre[ds.k] = !S.fcAbre[ds.k]; fcRender(ds.k); },
-  fcMes: function (ds) { if (!S.fcAbre) S.fcAbre = {}; S.fcAbre['m' + ds.k] = !S.fcAbre['m' + ds.k]; fcRender('m' + ds.k); },
+  fcMes: function (ds) { if (!S.fcAbre) S.fcAbre = {}; S.fcAbre['m' + ds.k] = !fcMesAberto(ds.k); fcRender('m' + ds.k); },
   fcIr: function (ds) { S.fcAbre = S.fcAbre || {}; S.fcAbre['m' + ds.k.slice(0, 7)] = true; S.fcAbre[ds.k] = true; fcRender(ds.k, true); },
   exportFluxo: function () {
     var c = S.fcCalc; if (!c) return;
