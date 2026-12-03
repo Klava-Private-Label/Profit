@@ -90,6 +90,7 @@
   main>.card.tbl{margin-bottom:0}
   .tbl.short{max-height:360px;min-height:0}
   .tbl.fc td.fcv,.tbl.fc th.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tbl.fc th .fcsub{font-size:12px;font-weight:700;letter-spacing:0;text-transform:none;margin-top:2px;font-variant-numeric:tabular-nums}
   .tbl.fc td.fcdt{white-space:nowrap;font-weight:600} .tbl.fc td.fcdt.in{padding-left:26px;font-weight:500}
   .tbl.fc .tri{display:inline-block;width:14px;color:var(--muted);font-size:10px}
   .tbl.fc tr.fcm>td{background:#f6f7f9} .tbl.fc td.fct{font-weight:700}
@@ -1207,7 +1208,8 @@ function vFluxo() {
   });
   flushMes();
   if (c.semData) rows += linhaDia(c.semData, false);
-  h += '<div class="card tbl fc"><table><thead><tr><th>Data</th>' + B.map(function (b) { return '<th class="n fcb">' + esc(b) + '</th>'; }).join('') + '<th class="n">' + (c.proj ? 'Acumulado' : 'Saldo total') + '</th><th class="n">Entradas</th><th class="n">Saídas</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  var totE = 0, totS = 0; dias.concat(c.semData ? [c.semData] : []).forEach(function (r) { totE += r.ent; totS += r.sai; });
+  h += '<div class="card tbl fc"><table><thead><tr><th>Data</th>' + B.map(function (b) { return '<th class="n fcb">' + esc(b) + '</th>'; }).join('') + '<th class="n">' + (c.proj ? 'Acumulado' : 'Saldo total') + '</th><th class="n">Entradas<div class="fcsub pos">+' + m(totE) + '</div></th><th class="n">Saídas<div class="fcsub neg">−' + m(totS) + '</div></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   h += '<p class="small muted" style="margin-top:6px">Saldo ao fim de cada dia. Realizado: extrato importado do banco (desde o saldo de abertura) e, nos bancos sem extrato, os lançamentos realizados. Previsto: lançamentos previstos dos pedidos (vencidos entram hoje). Clique no dia para ver os movimentos; no mês, para abrir os dias.</p>';
   return h;
 }
