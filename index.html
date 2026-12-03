@@ -1027,11 +1027,13 @@ function vBanco() {
     return c;
   });
   var tot = cards.reduce(function (a, c) { a.er += c.er; a.sr += c.sr; a.ep += c.ep; a.sp += c.sp; return a; }, { er: 0, sr: 0, ep: 0, sp: 0 });
+  var filtrado = !!(F('cliente') || F('de') || F('ate') || q), reais = fcSaldosReais();
+  cards.forEach(function (c) { c.conta = reais[c.b] || 0; }); tot.conta = cards.reduce(function (a, c) { return a + c.conta; }, 0);
   var cardH = function (c, nome, act) {
-    var saldo = c.er - c.sr;
+    var saldo = filtrado ? c.er - c.sr : c.conta;
     return '<div class="card kpi bk' + (act ? ' on' : '') + '"' + (nome !== null ? ' data-act="filtBanco" data-b="' + esc(c.b) + '"' : '') + '><div class="l">' + (nome !== null ? '🏦 ' + esc(nome) : 'Todos os bancos') + '</div>' +
-      '<div class="v ' + (saldo < 0 ? 'db-t' : 'cr-t') + '">' + mt(saldo) + '</div><div class="s">saldo realizado</div>' +
-      '<div class="s"><span class="cr-t">entradas ' + mt(c.er) + '</span><br><span class="db-t">saídas ' + mt(c.sr) + '</span></div>' +
+      '<div class="v ' + (saldo < 0 ? 'db-t' : 'cr-t') + '">' + mt(saldo) + '</div><div class="s">' + (filtrado ? 'resultado do filtro (lançamentos)' : 'saldo em conta hoje') + '</div>' +
+      '<div class="s">operações: <span class="cr-t">entradas ' + mt(c.er) + '</span><br><span class="db-t">saídas ' + mt(c.sr) + '</span></div>' +
       ((c.ep || c.sp) ? '<div class="s" style="margin-top:4px">previsto: <span class="cr-t">+' + mt(c.ep) + '</span> · <span class="db-t">−' + mt(c.sp) + '</span></div>' : '') + '</div>';
   };
   // extrato
@@ -1105,6 +1107,13 @@ function fcItens() {
   return { itens: it, aberturas: ab };
 }
 /** Calcula o extrato dia a dia: saldo de cada banco e total ao fim de cada dia. */
+/** Saldo em conta realizado por banco (saldo de abertura + extrato importado; bancos sem extrato: lançamentos realizados). */
+function fcSaldosReais() {
+  var b = fcItens(), out = {}, hoje = fcHoje();
+  Object.keys(b.aberturas).forEach(function (k) { out[k] = Number(b.aberturas[k].valor) || 0; });
+  b.itens.forEach(function (x) { if (x.prev || x.data > hoje) return; var k = x.banco === FC_SEM_BANCO ? '' : x.banco; out[k] = (out[k] || 0) + x.valor; });
+  return out;
+}
 function fcCalc() {
   var d = S.d, F = function (k, def) { return fv('fluxo', k, def); }, modo = F('modo', 'ambos'), bk = F('banco'), cli = F('cliente'), q = F('q').toUpperCase().trim();
   var hoje = fcHoje(), proj = !!(cli || q), base = fcItens();
@@ -1123,13 +1132,17 @@ function fcCalc() {
   var bancos = Object.keys(bancosL).sort(function (a, b) { return (a === FC_SEM_BANCO) - (b === FC_SEM_BANCO) || a.localeCompare(b); });
   bancos.forEach(function (b) { sal[b] = sal[b] || 0; });
   var datas = Object.keys(porDia).sort(), fim = datas.length ? datas[datas.length - 1] : hoje; if (fim < hoje) fim = hoje; if (!ini || ini > hoje) ini = ini || hoje;
-  var dias = [], neg = null, negB = {}, cont = 0;
+  var dias = [], neg = null, negB = {}, desde = {}, desdeT = null, cont = 0;
   for (var dia = ini; dia <= fim && cont < 2000; dia = fcMais(dia, 1), cont++) {
     var its = porDia[dia] || [], ent = 0, sai = 0;
     its.forEach(function (x) { sal[x.banco] += x.valor; if (x.valor >= 0) ent += x.valor; else sai -= x.valor; });
     var tot = bancos.reduce(function (a, b) { return a + sal[b]; }, 0), r = { dia: dia, sal: {}, tot: tot, ent: ent, sai: sai, itens: its };
-    bancos.forEach(function (b) { r.sal[b] = sal[b]; if (dia >= hoje && sal[b] < -0.005 && !negB[b] && b !== FC_SEM_BANCO) negB[b] = dia; });
-    if (!proj && dia >= hoje && tot < -0.005 && !neg) neg = r;
+    bancos.forEach(function (b) {   // negB = dia em que o banco entrou no negativo (mesmo que antes de hoje), se estiver/ficar negativo de hoje em diante
+      r.sal[b] = sal[b]; if (sal[b] < -0.005) { if (!desde[b]) desde[b] = dia; } else desde[b] = null;
+      if (dia >= hoje && sal[b] < -0.005 && !negB[b] && b !== FC_SEM_BANCO) negB[b] = desde[b];
+    });
+    if (tot < -0.005) { if (!desdeT) desdeT = dia; } else desdeT = null;
+    if (!proj && dia >= hoje && tot < -0.005 && !neg) { neg = r; neg.desde = desdeT; }
     dias.push(r);
   }
   var sd = null;
@@ -1137,7 +1150,8 @@ function fcCalc() {
     var e2 = 0, s2 = 0; semData.forEach(function (x) { sal[x.banco] += x.valor; if (x.valor >= 0) e2 += x.valor; else s2 -= x.valor; });
     sd = { dia: '~', sal: {}, tot: bancos.reduce(function (a, b) { return a + sal[b]; }, 0), ent: e2, sai: s2, itens: semData }; bancos.forEach(function (b) { sd.sal[b] = sal[b]; });
   }
-  return { dias: dias, semData: sd, bancos: bancos, neg: neg, negB: negB, hoje: hoje, proj: proj, itens: itens, modo: modo };
+  var real = 0; Object.keys(base.aberturas).forEach(function (b) { if (!proj && modo !== 'prev' && (!bk || bk === b)) real += Number(base.aberturas[b].valor) || 0; }); itens.forEach(function (x) { if (!x.prev && x.data <= hoje) real += x.valor; });
+  return { real: real, dias: dias, semData: sd, bancos: bancos, neg: neg, negB: negB, hoje: hoje, proj: proj, itens: itens, modo: modo };
 }
 function vFluxo() {
   var F = function (k, def) { return fv('fluxo', k, def); }, c = fcCalc(), hoje = c.hoje, dias = c.dias, B = c.bancos, ver = F('ver', 'mov');
@@ -1145,11 +1159,11 @@ function vFluxo() {
   var hj = dias.filter(function (r) { return r.dia === hoje; })[0] || dias[dias.length - 1], ult = c.semData || dias[dias.length - 1];
   var aRec = 0, aPag = 0, venc = 0; c.itens.forEach(function (x) { if (!x.prev) return; if (x.valor >= 0) aRec += x.valor; else aPag -= x.valor; if (x.vencido) venc++; });
   var kpi = function (l, v, s, cls) { return '<div class="card kpi"><div class="l">' + l + '</div><div class="v ' + (cls || '') + '">' + v + '</div><div class="s">' + s + '</div></div>'; };
-  var negTxt = Object.keys(c.negB).map(function (b) { return esc(b) + ' em ' + dbr(c.negB[b]).slice(0, 5); });
+  var negTxt = Object.keys(c.negB).map(function (b) { return esc(b) + (c.negB[b] < hoje ? ' negativa desde ' : ' em ') + dbr(c.negB[b]).slice(0, 5); });
   var h = '<div class="top"><h1>Fluxo de caixa</h1><span class="muted">' + (c.proj ? 'visão do projeto (resultado acumulado)' : 'saldo diário por banco') + '</span><div class="grow"></div><button class="btn" data-act="exportFluxo">⤓ Exportar CSV</button></div>';
   h += '<div class="grid kpis row" style="--n:5;margin-bottom:14px">' +
-    kpi(c.proj ? 'Resultado até hoje' : 'Saldo hoje', hj ? mt(hj.tot) : '–', dbr(hoje), hj && hj.tot < 0 ? 'db-t' : 'cr-t') +
-    (c.proj ? '' : kpi('Conta fica negativa', c.neg ? dbr(c.neg.dia) : 'Não fica', c.neg ? 'saldo total de ' + mt(c.neg.tot) + ' · <a href="#" data-act="fcIr" data-k="' + c.neg.dia + '">ver o dia</a>' : (negTxt.length ? '' : 'saldo total fica positivo em todo o período'), c.neg ? 'db-t' : 'cr-t').replace('<div class="s">', '<div class="s">' + (negTxt.length ? '<span class="neg">Por banco: ' + negTxt.join(' · ') + '</span><br>' : ''))) +
+    kpi(c.proj ? 'Resultado até hoje' : 'Saldo hoje', mt(c.real), 'realizado em ' + dbr(hoje) + (c.proj ? '' : ' (mesmo da tela Banco)'), c.real < 0 ? 'db-t' : 'cr-t') +
+    (c.proj ? '' : kpi(c.neg && c.neg.desde && c.neg.desde < hoje ? 'Conta negativa desde' : 'Conta fica negativa', c.neg ? dbr(c.neg.desde && c.neg.desde < hoje ? c.neg.desde : c.neg.dia) : 'Não fica', c.neg ? 'saldo total de ' + mt(c.neg.tot) + ' · <a href="#" data-act="fcIr" data-k="' + c.neg.dia + '">ver o dia</a>' : (negTxt.length ? '' : 'saldo total fica positivo em todo o período'), c.neg ? 'db-t' : 'cr-t').replace('<div class="s">', '<div class="s">' + (negTxt.length ? '<span class="neg">Por banco: ' + negTxt.join(' · ') + '</span><br>' : ''))) +
     kpi('A receber (previsto)', mt(aRec), 'lançamentos previstos', 'cr-t') +
     kpi('A pagar (previsto)', mt(aPag), venc ? '<span class="neg">' + venc + ' vencido(s), contados hoje</span>' : 'lançamentos previstos', 'db-t') +
     kpi(c.proj ? 'Resultado projetado' : 'Saldo projetado', ult ? mt(ult.tot) : '–', ult ? (ult.dia === '~' ? 'incluindo os previstos sem data' : 'em ' + dbr(ult.dia)) : '', ult && ult.tot < 0 ? 'db-t' : 'cr-t') + '</div>';
@@ -1193,7 +1207,7 @@ function vFluxo() {
   });
   flushMes();
   if (c.semData) rows += linhaDia(c.semData, false);
-  h += '<div class="card tbl fc"><table><thead><tr><th>Data</th>' + B.map(function (b) { return '<th class="n fcb">' + esc(b) + '</th>'; }).join('') + '<th class="n">' + (c.proj ? 'Acumulado' : 'Saldo total') + '</th><th class="n">Entradas do dia</th><th class="n">Saídas do dia</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  h += '<div class="card tbl fc"><table><thead><tr><th>Data</th>' + B.map(function (b) { return '<th class="n fcb">' + esc(b) + '</th>'; }).join('') + '<th class="n">' + (c.proj ? 'Acumulado' : 'Saldo total') + '</th><th class="n">Entradas</th><th class="n">Saídas</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   h += '<p class="small muted" style="margin-top:6px">Saldo ao fim de cada dia. Realizado: extrato importado do banco (desde o saldo de abertura) e, nos bancos sem extrato, os lançamentos realizados. Previsto: lançamentos previstos dos pedidos (vencidos entram hoje). Clique no dia para ver os movimentos; no mês, para abrir os dias.</p>';
   return h;
 }
@@ -2017,7 +2031,7 @@ var ACT = {
   fcIr: function (ds) { S.fcAbre = S.fcAbre || {}; S.fcAbre['m' + ds.k.slice(0, 7)] = true; S.fcAbre[ds.k] = true; fcRender(ds.k, true); },
   exportFluxo: function () {
     var c = S.fcCalc; if (!c) return;
-    csv([['Data'].concat(c.bancos, ['Saldo total', 'Entradas do dia', 'Saídas do dia'])].concat(c.dias.concat(c.semData ? [c.semData] : []).map(function (r) { return [r.dia === '~' ? 'Sem data' : dbr(r.dia)].concat(c.bancos.map(function (b) { return r.sal[b]; }), [r.tot, r.ent, r.sai]); })), 'fluxo_de_caixa.csv');
+    csv([['Data'].concat(c.bancos, ['Saldo total', 'Entradas', 'Saídas'])].concat(c.dias.concat(c.semData ? [c.semData] : []).map(function (r) { return [r.dia === '~' ? 'Sem data' : dbr(r.dia)].concat(c.bancos.map(function (b) { return r.sal[b]; }), [r.tot, r.ent, r.sai]); })), 'fluxo_de_caixa.csv');
   },
   filtBanco: function (ds) { S.f.banco = S.f.banco || {}; S.f.banco.banco = S.f.banco.banco === (ds.b || 'SEM BANCO') ? '' : (ds.b || 'SEM BANCO'); render(); },
   exportBanco: function () {
