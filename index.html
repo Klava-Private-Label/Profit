@@ -1210,6 +1210,7 @@ function vFluxo() {
   if (c.semData) rows += linhaDia(c.semData, false);
   var totE = 0, totS = 0; dias.concat(c.semData ? [c.semData] : []).forEach(function (r) { totE += r.ent; totS += r.sai; });
   h += '<div class="card tbl fc"><table><thead><tr><th>Data</th>' + B.map(function (b) { return '<th class="n fcb">' + esc(b) + '</th>'; }).join('') + '<th class="n">' + (c.proj ? 'Acumulado' : 'Saldo total') + '</th><th class="n">Entradas<div class="fcsub pos">+' + m(totE) + '</div></th><th class="n">Saídas<div class="fcsub neg">−' + m(totS) + '</div></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  h += fcOrigem(c);
   h += '<p class="small muted" style="margin-top:6px">Saldo ao fim de cada dia. Realizado: extrato importado do banco (desde o saldo de abertura) e, nos bancos sem extrato, os lançamentos realizados. Previsto: lançamentos previstos dos pedidos (vencidos entram hoje). Clique no dia para ver os movimentos; no mês, para abrir os dias.</p>';
   return h;
 }
@@ -1221,6 +1222,21 @@ function fcRender(id, rolar) {
   var tb = $('.tbl.fc'), st = tb ? tb.scrollTop : 0; render(); tb = $('.tbl.fc'); if (!tb) return;
   var el = document.getElementById('fc-' + id);
   if (rolar && el) tb.scrollTop = Math.max(0, el.offsetTop - 60); else tb.scrollTop = st;
+}
+/** De onde vêm os totais de entradas/saídas (para bater com o Painel, que só olha os lançamentos dos pedidos). */
+function fcOrigem(c) {
+  var L = [['Operação', 'Lançamentos dos pedidos — realizado', 'no Painel: recebido / pago realizado'], ['Previsto', 'Lançamentos dos pedidos — previsto', 'no Painel: previsão de recebimento / pagamento'],
+    ['Despesa', 'Despesas classificadas no extrato', 'não estão no Painel'], ['Transferência', 'Transferências entre contas', 'não estão no Painel'],
+    ['A conciliar', 'Movimentos do extrato ainda não conciliados', 'não estão no Painel até serem conciliados'], ['Ignorado', 'Movimentos ignorados na conciliação', 'não estão no Painel']];
+  var t = {}; L.forEach(function (l) { t[l[0]] = { e: 0, s: 0, n: 0 }; });
+  c.itens.forEach(function (x) { var k = x.prev ? 'Previsto' : (t[x.grupo] ? x.grupo : 'Operação'); t[k].n++; if (x.valor >= 0) t[k].e += x.valor; else t[k].s -= x.valor; });
+  var te = 0, ts = 0, rows = L.filter(function (l) { return t[l[0]].n; }).map(function (l) {
+    var v = t[l[0]]; te += v.e; ts += v.s;
+    return '<tr><td><b>' + l[1] + '</b><div class="small muted">' + l[2] + '</div></td><td class="n pos">' + (v.e ? '+' + m(v.e) : '–') + '</td><td class="n neg">' + (v.s ? '−' + m(v.s) : '–') + '</td></tr>';
+  }).join('');
+  return '<details class="card" style="margin-top:12px;padding:10px 14px"><summary style="cursor:pointer;font-weight:600">De onde vêm os totais de entradas e saídas (comparar com o Painel)</summary>' +
+    '<table style="margin-top:8px"><thead><tr><th>Origem</th><th class="n">Entradas</th><th class="n">Saídas</th></tr></thead><tbody>' + rows + '</tbody><tfoot><tr><td>Total do fluxo</td><td class="n">+' + m(te) + '</td><td class="n">−' + m(ts) + '</td></tr></tfoot></table>' +
+    '<p class="small muted" style="margin:8px 0 0">O Painel soma só os lançamentos dos pedidos (todos os bancos e datas). O fluxo mostra o que passa na conta: na Mercury vem do extrato desde o saldo de abertura, então inclui despesas, transferências e movimentos ainda não conciliados, e deixa de fora lançamentos realizados antes da abertura.</p></details>';
 }
 function fcDetalhe(itens) {
   var ls = itens.slice().sort(function (a, b) { return (b.valor >= 0) - (a.valor >= 0) || Math.abs(b.valor) - Math.abs(a.valor); });
