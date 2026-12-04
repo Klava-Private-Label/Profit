@@ -89,6 +89,7 @@
   .card{overflow-x:hidden}
   main>.card.tbl{margin-bottom:0}
   .tbl.short{max-height:360px;min-height:0}
+  th.ord{cursor:pointer;user-select:none;white-space:nowrap} th.ord:hover{color:var(--navy)} th.ord .seta{margin-left:4px;font-size:9px;opacity:.45} th.ord.on{color:var(--navy)} th.ord.on .seta{opacity:1}
   .tbl.fc td.fcv,.tbl.fc th.n{font-variant-numeric:tabular-nums;white-space:nowrap}
   .tbl.fc th .fcsub{font-size:12px;font-weight:700;letter-spacing:0;text-transform:none;margin-top:2px;font-variant-numeric:tabular-nums}
   .tbl.fc td.fcdt{white-space:nowrap;font-weight:600} .tbl.fc td.fcdt.in{padding-left:26px;font-weight:500}
@@ -239,7 +240,19 @@
 <script>
 (function () {
   var CFG = window.KLAVA_CFG || {};
-  var SB = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+  // rede instável: repete até 2x as chamadas que podem ser repetidas sem duplicar (leituras, funções do banco e upserts)
+  function fetchComRetentativa(url, opts) {
+    var o = opts || {}, met = String(o.method || 'GET').toUpperCase(), h = o.headers || {}, pref = (typeof h.get === 'function' ? h.get('Prefer') : (h.Prefer || h.prefer)) || '';
+    var podeRepetir = met === 'GET' || /\/rest\/v1\/rpc\//.test(String(url)) || /merge-duplicates/.test(pref) || /\/auth\/v1\/token/.test(String(url));
+    var tenta = function (n) {
+      return fetch(url, o).catch(function (e) {
+        if (!podeRepetir || n >= 2 || (o.signal && o.signal.aborted)) throw e;
+        return new Promise(function (r) { setTimeout(r, 700 * (n + 1)); }).then(function () { return tenta(n + 1); });
+      });
+    };
+    return tenta(0);
+  }
+  var SB = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }, global: { fetch: fetchComRetentativa } });
   window.SB = SB;
   var ctx = { user: null, perfil: null };
   var pronto, prontoP = new Promise(function (r) { pronto = r; });
@@ -551,7 +564,7 @@ function uniq(a) { return a.filter(function (x, i) { return x && a.indexOf(x) ==
 function opt(list, sel, blank) { return (blank !== undefined ? '<option value="">' + esc(blank) + '</option>' : '') + list.map(function (o) { var v = typeof o === 'object' ? o.v : o, t = typeof o === 'object' ? o.t : o; return '<option value="' + esc(v) + '"' + (String(v) === String(sel) ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join(''); }
 function toast(msg, err) { var t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(function () { t.style.display = 'none'; }, err ? 6000 : 2800); }
 function busy(on, msg) { var l = $('#loading'); l.style.display = on ? 'flex' : 'none'; if (msg) l.lastChild.textContent = msg; }
-function run(fn) { var args = Array.prototype.slice.call(arguments, 1); return new Promise(function (res, rej) { google.script.run.withSuccessHandler(res).withFailureHandler(function (e) { rej(e && e.message ? e.message : String(e)); })[fn].apply(null, args); }); }
+function run(fn) { var args = Array.prototype.slice.call(arguments, 1); return new Promise(function (res, rej) { google.script.run.withSuccessHandler(res).withFailureHandler(function (e) { var t = e && e.message ? e.message : String(e); if (/failed to fetch|networkerror|load failed|network request failed/i.test(t)) t = 'A conexão com o servidor caiu no meio da operação (internet ou Supabase oscilou). Feche, aperte F5 e confira se ficou salvo antes de repetir.'; rej(t); })[fn].apply(null, args); }); }
 
 /* ======================= dados e cálculos ======================= */
 function load(keepView) {
@@ -943,7 +956,17 @@ function vLanc() {
     if (F('semdoc') === '1' && (l.situacao !== 'Realizado' || String(l.doc_ids || '').trim())) return false;
     if (F('q') && (l.pedido + ' ' + l.referencia + ' ' + l.obs + ' ' + l.fornecedor + ' ' + cli).toLowerCase().indexOf(F('q').toLowerCase()) < 0) return false;
     return true;
-  }).sort(function (a, b) { return (b.data || '9999').localeCompare(a.data || '9999') || b.id.localeCompare(a.id); });
+  });
+  var o = S.ordLanc || { k: 'data', dir: 1 }, chave = {
+    data: function (l) { return l.data || '9999-99-99'; }, cliente: function (l) { return clienteDe(l.pedido) || ''; }, natureza: function (l) { return l.natureza || ''; },
+    pedido: function (l) { return l.pedido || ''; }, fornecedor: function (l) { return l.fornecedor || ''; }, parcela: function (l) { return l.parcela || ''; },
+    valor: function (l) { return Number(l.valor) || 0; }, situacao: function (l) { return l.situacao || ''; }, referencia: function (l) { return l.referencia || ''; } }[o.k] || function (l) { return l.data || '9999-99-99'; };
+  list.sort(function (a, b) {   // padrão: data crescente (antigos primeiro); "a definir" sempre no fim
+    var x = chave(a), y = chave(b), c = typeof x === 'number' ? x - y : String(x).localeCompare(String(y));
+    if (o.k === 'data' && (x === '9999-99-99') !== (y === '9999-99-99')) return x === '9999-99-99' ? 1 : -1;
+    return c * o.dir || (a.data || '9999').localeCompare(b.data || '9999') || String(a.id).localeCompare(String(b.id));
+  });
+  var th = function (k, t, cls) { var on = o.k === k; return '<th class="ord' + (cls ? ' ' + cls : '') + (on ? ' on' : '') + '" data-act="ordLanc" data-k="' + k + '" title="Ordenar por ' + t.toLowerCase() + '">' + t + '<span class="seta">' + (on ? (o.dir > 0 ? '▲' : '▼') : '↕') + '</span></th>'; };
   var h = '<div class="top"><h1>Lançamentos</h1><span class="muted">' + list.length + ' registros</span><div class="grow"></div><button class="btn" data-act="exportLanc">⤓ Exportar CSV</button><button class="btn" data-act="novoLancGeral" data-nat="Pagamento">+ Pagamento</button><button class="btn pri" data-act="novoLancGeral" data-nat="Recebimento">+ Recebimento</button></div>';
   h += lancCards(list);
   h += '<div class="filters"><input type="search" placeholder="Pedido, SWIFT, observação…" data-f="q" value="' + esc(F('q')) + '">' +
@@ -955,7 +978,7 @@ function vLanc() {
     '<label class="small muted">de <input type="date" data-f="de" value="' + esc(F('de')) + '" style="min-width:0"></label><label class="small muted">até <input type="date" data-f="ate" value="' + esc(F('ate')) + '" style="min-width:0"></label>' +
     '<select data-f="semdoc">' + opt([{ v: '1', t: 'Só sem comprovante' }], F('semdoc'), 'Com e sem comprovante') + '</select>' +
     (Object.keys(S.f.lancamentos || {}).some(function (k) { return S.f.lancamentos[k]; }) ? '<button class="btn ghost" data-act="limparFiltros" data-v="lancamentos">Limpar</button>' : '') + '</div>';
-  h += '<div class="card tbl"><table><thead><tr><th>Cliente</th><th>Data</th><th>Natureza</th><th>Pedido</th><th>Fornecedor</th><th>Parcela</th><th class="n">Valor</th><th>Situação</th><th>Referência / comprovante</th><th></th></tr></thead><tbody>' +
+  h += '<div class="card tbl"><table><thead><tr>' + th('cliente', 'Cliente') + th('data', 'Data') + th('natureza', 'Natureza') + th('pedido', 'Pedido') + th('fornecedor', 'Fornecedor') + th('parcela', 'Parcela') + th('valor', 'Valor', 'n') + th('situacao', 'Situação') + th('referencia', 'Referência / comprovante') + '<th></th></tr></thead><tbody>' +
     (list.length ? list.slice(0, 600).map(function (l) {
       var real = l.situacao === 'Realizado', rec = l.natureza === 'Recebimento';
       return '<tr class="click ' + (rec ? 'cr' : 'db') + '" data-open="' + esc(l.pedido) + '"><td class="small">' + esc(clienteDe(l.pedido)) + '</td><td class="small">' + (l.data ? dbr(l.data) : '<span class="muted">a definir</span>') + '</td><td><span class="badge ' + (rec ? 'b-cr' : 'b-db') + '">' + (rec ? '↓ Recebimento' : '↑ Pagamento') + '</span></td><td class="code small">' + esc(l.pedido) + '</td><td class="small">' + (rec ? '<span class="muted">–</span>' : esc(l.fornecedor)) + '</td><td class="small">' + esc(l.parcela) + '</td><td class="n">' + m(l.valor) + '</td><td><span class="badge ' + (real ? 'b-pos' : 'b-warn') + '">' + esc(l.situacao) + '</span>' + bancoTxt(l) + '</td>' +
@@ -1116,13 +1139,15 @@ function fcSaldosReais() {
   return out;
 }
 function fcCalc() {
-  var d = S.d, F = function (k, def) { return fv('fluxo', k, def); }, modo = F('modo', 'ambos'), bk = F('banco'), cli = F('cliente'), q = F('q').toUpperCase().trim();
-  var hoje = fcHoje(), proj = !!(cli || q), base = fcItens();
+  var d = S.d, F = function (k, def) { return fv('fluxo', k, def); }, modo = F('modo', 'ambos'), bk = F('banco'), cli = F('cliente'), q = F('q').toUpperCase().trim(), tp = F('tipo');
+  var hoje = fcHoje(), proj = !!(cli || q || tp), base = fcItens();
   var itens = base.itens.filter(function (x) {
     if (bk && x.banco !== bk) return false;
     if (modo === 'real' && x.prev) return false;
     if (modo === 'prev' && !x.prev) return false;
     if (cli && x.cli !== cli) return false;
+    if (tp === 'rec' && x.valor < 0) return false;
+    if (tp === 'pag' && x.valor >= 0) return false;
     if (q && (x.ref + ' ' + x.nome + ' ' + x.cli + ' ' + x.desc).toUpperCase().indexOf(q) < 0) return false;
     return true;
   });
@@ -1161,7 +1186,7 @@ function vFluxo() {
   var aRec = 0, aPag = 0, venc = 0; c.itens.forEach(function (x) { if (!x.prev) return; if (x.valor >= 0) aRec += x.valor; else aPag -= x.valor; if (x.vencido) venc++; });
   var kpi = function (l, v, s, cls) { return '<div class="card kpi"><div class="l">' + l + '</div><div class="v ' + (cls || '') + '">' + v + '</div><div class="s">' + s + '</div></div>'; };
   var negTxt = Object.keys(c.negB).map(function (b) { return esc(b) + (c.negB[b] < hoje ? ' negativa desde ' : ' em ') + dbr(c.negB[b]).slice(0, 5); });
-  var h = '<div class="top"><h1>Fluxo de caixa</h1><span class="muted">' + (c.proj ? 'visão do projeto (resultado acumulado)' : 'saldo diário por banco') + '</span><div class="grow"></div><button class="btn" data-act="exportFluxo">⤓ Exportar CSV</button></div>';
+  var h = '<div class="top"><h1>Fluxo de caixa</h1><span class="muted">' + (c.proj ? (F('tipo') === 'rec' ? 'só recebimentos (acumulado)' : F('tipo') === 'pag' ? 'só pagamentos (acumulado)' : 'visão do projeto (resultado acumulado)') : 'saldo diário por banco') + '</span><div class="grow"></div><button class="btn" data-act="exportFluxo">⤓ Exportar CSV</button></div>';
   h += '<div class="grid kpis row" style="--n:5;margin-bottom:14px">' +
     kpi(c.proj ? 'Resultado até hoje' : 'Saldo hoje', mt(c.real), 'realizado em ' + dbr(hoje) + (c.proj ? '' : ' (mesmo da tela Banco)'), c.real < 0 ? 'db-t' : 'cr-t') +
     (c.proj ? '' : kpi(c.neg && c.neg.desde && c.neg.desde < hoje ? 'Conta negativa desde' : 'Conta fica negativa', c.neg ? dbr(c.neg.desde && c.neg.desde < hoje ? c.neg.desde : c.neg.dia) : 'Não fica', c.neg ? 'saldo total de ' + mt(c.neg.tot) + ' · <a href="#" data-act="fcIr" data-k="' + c.neg.dia + '">ver o dia</a>' : (negTxt.length ? '' : 'saldo total fica positivo em todo o período'), c.neg ? 'db-t' : 'cr-t').replace('<div class="s">', '<div class="s">' + (negTxt.length ? '<span class="neg">Por banco: ' + negTxt.join(' · ') + '</span><br>' : ''))) +
@@ -1170,6 +1195,7 @@ function vFluxo() {
     kpi(c.proj ? 'Resultado projetado' : 'Saldo projetado', ult ? mt(ult.tot) : '–', ult ? (ult.dia === '~' ? 'incluindo os previstos sem data' : 'em ' + dbr(ult.dia)) : '', ult && ult.tot < 0 ? 'db-t' : 'cr-t') + '</div>';
   var bkOpts = uniq(fcItens().itens.map(function (x) { return x.banco; }).concat(Object.keys(S.d.Saldos.reduce(function (a, s) { a[s.id] = 1; return a; }, {})))).sort();
   h += '<div class="filters"><input type="search" placeholder="Pedido, fornecedor ou categoria…" data-f="q" value="' + esc(F('q')) + '">' +
+    '<select data-f="tipo">' + opt([{ v: 'rec', t: 'Só recebimentos' }, { v: 'pag', t: 'Só pagamentos' }], F('tipo'), 'Recebimentos e pagamentos') + '</select>' +
     '<select data-f="modo">' + opt([{ v: 'ambos', t: 'Realizado + previsto' }, { v: 'real', t: 'Só realizado' }, { v: 'prev', t: 'Só previsto' }], c.modo) + '</select>' +
     '<select data-f="banco">' + opt(bkOpts, F('banco'), 'Todos os bancos') + '</select>' +
     '<select data-f="cliente">' + opt(cliOpts(), F('cliente'), 'Todos os clientes') + '</select>' +
@@ -1209,7 +1235,7 @@ function vFluxo() {
   flushMes();
   if (c.semData) rows += linhaDia(c.semData, false);
   var totE = 0, totS = 0; dias.concat(c.semData ? [c.semData] : []).forEach(function (r) { totE += r.ent; totS += r.sai; });
-  h += '<div class="card tbl fc"><table><thead><tr><th>Data</th>' + B.map(function (b) { return '<th class="n fcb">' + esc(b) + '</th>'; }).join('') + '<th class="n">' + (c.proj ? 'Acumulado' : 'Saldo total') + '</th><th class="n">Entradas<div class="fcsub pos">+' + m(totE) + '</div></th><th class="n">Saídas<div class="fcsub neg">−' + m(totS) + '</div></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  h += '<div class="card tbl fc"><table><thead><tr><th>Data</th>' + B.map(function (b) { return '<th class="n fcb">' + esc(b) + '</th>'; }).join('') + '<th class="n">' + (c.proj ? 'Acumulado' : 'Saldo total') + '</th><th class="n">Entradas<div class="fcsub pos">' + (totE ? '+' + m(totE) : '–') + '</div></th><th class="n">Saídas<div class="fcsub neg">' + (totS ? '−' + m(totS) : '–') + '</div></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   h += fcOrigem(c);
   h += '<p class="small muted" style="margin-top:6px">Saldo ao fim de cada dia. Realizado: extrato importado do banco (desde o saldo de abertura) e, nos bancos sem extrato, os lançamentos realizados. Previsto: lançamentos previstos dos pedidos (vencidos entram hoje). Clique no dia para ver os movimentos; no mês, para abrir os dias.</p>';
   return h;
@@ -1575,7 +1601,7 @@ function aprenderNomes(e, ids) {
 }
 function conciliarComo(e, ids, realizar, exts) {   // exts: vários movimentos conciliados juntos (opcional)
   var p = exts && exts.length > 1 ? run('conciliarGrupo', exts, ids, realizar !== false) : run('conciliar', e.id, ids, realizar !== false);
-  return p.then(function () { return aprenderNomes(e, ids); });
+  return p.then(function () { return aprenderNomes(e, ids).catch(function () {}); });   // aprender o nome é bônus: não derruba a conciliação
 }
 /** Número digitado em pt-BR ou en: 1.561 / 1561 / 1.561,00 / 1561.5 */
 function numBR(t) {
@@ -1611,6 +1637,7 @@ function abrirConc(id, varios) {
     cands.slice(0, 150).map(function (c) { var l = c.l; return '<tr data-busca="' + esc((l.pedido + ' ' + contraparte(l) + ' ' + l.parcela + ' ' + l.valor + ' ' + NUM.format(l.valor)).toLowerCase()) + '"><td><input type="checkbox" class="cb" value="' + l.id + '"' + (marcados[l.id] ? ' checked' : '') + ' data-v="' + Number(l.valor) + '"></td><td class="small">' + (l.data ? dbr(l.data) : '<span class="muted">a definir</span>') + '</td><td class="small">' + esc(contraparte(l)) + (c.nome ? ' <span class="pos">●</span>' : '') + '</td><td class="small"><b>' + esc(l.pedido) + '</b> · ' + esc(l.parcela) + '</td><td class="n">' + m(l.valor) + '</td><td><span class="badge ' + (l.situacao === 'Realizado' ? 'b-pos' : 'b-warn') + '">' + esc(l.situacao) + '</span></td></tr>'; }).join('') +
     '</tbody></table></div>' +
     '<div class="somabar"><span>' + (multi ? 'Movimentos' : 'Movimento') + ' <b>' + mt(alvo) + '</b></span><span>Selecionado <b id="csel">–</b></span><span>Diferença <b id="cdif">–</b></span><label class="small"><input type="checkbox" id="creal" checked> marcar previstos como realizados (data e banco do extrato)</label><span style="flex:1"></span><button class="btn pri" id="cok">Conciliar</button></div>' +
+    '<div id="cdifbox"></div>' +
     (sug ? '<div class="small muted">💡 ' + esc(sug.motivo) + ' (confiança ' + sug.conf + ')</div>' : '') +
     (multi ? '<p class="small muted" style="margin-top:14px">Para classificar ou ignorar um destes movimentos separadamente, desfaça a conciliação conjunta (↺) ou abra o movimento sozinho.</p><div class="err" id="cerr"></div></div><footer><button class="btn" data-x>Fechar</button></footer>' :
     '<h3 style="margin:18px 0 6px">2. Não é da operação? Classifique</h3>' +
@@ -1622,20 +1649,49 @@ function abrirConc(id, varios) {
   var box = $('#mbox'); box.innerHTML = h; box.classList.add('wide'); $('#modal').classList.add('on');
   $$('[data-x]', box).forEach(function (b) { b.onclick = closeModal; });
   var err = function (t) { var x = $('#cerr', box); x.style.display = 'block'; x.textContent = t; };
+  // diferença entre movimento e lançamentos: vira um lançamento "Diferença" no pedido (sugerido: o de maior valor)
+  var dif = { on: null, ped: '' }, difLiga = function (df) { return dif.on !== null ? dif.on : Math.abs(df) <= Math.max(50, alvo * 0.01); };   // diferença pequena já vem marcada; grande, o usuário decide
+  var difInfo = function () {
+    var ids = $$('.cb:checked', box).map(function (c) { return c.value; }), ls = ids.map(function (i) { return d.lancById[i]; }).filter(Boolean);
+    var s = ls.reduce(function (a, l) { return a + Number(l.valor); }, 0), df = Math.round((alvo - s) * 100) / 100;
+    var porPed = {}; ls.forEach(function (l) { porPed[l.pedido] = (porPed[l.pedido] || 0) + Number(l.valor); });
+    var peds = Object.keys(porPed).sort(function (a, b) { return porPed[b] - porPed[a]; });
+    var ped = peds.indexOf(dif.ped) >= 0 ? dif.ped : peds[0], base = ls.filter(function (l) { return l.pedido === ped; }).sort(function (a, b) { return Number(b.valor) - Number(a.valor); })[0];
+    var natD = df > 0 ? nat : (nat === 'Recebimento' ? 'Pagamento' : 'Recebimento');
+    return { ls: ls, df: df, peds: peds, ped: ped, base: base, natD: natD, junto: df > 0 };
+  };
+  var difHtml = function () {
+    var x = difInfo(), bx = $('#cdifbox', box); if (!bx) return;
+    if (!x.ls.length || Math.abs(x.df) < 0.01) { bx.innerHTML = ''; return; }
+    var oque = x.junto ? (nat === 'Recebimento' ? 'recebimento a mais' : 'pagamento a mais (ex.: tarifa)') : (nat === 'Recebimento' ? 'tarifa / recebido a menos (lançada como pagamento)' : 'desconto / pago a menos (lançado como recebimento)');
+    bx.innerHTML = '<div class="card" style="padding:10px 12px;margin:8px 0;background:#fffaf0;border-color:#f0d9a8"><label class="small" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="checkbox" id="cdifon"' + (difLiga(x.df) ? ' checked' : '') + '> <b>Lançar a diferença de ' + mt(Math.abs(x.df)) + '</b> como ' + oque + ' no pedido ' +
+      (x.peds.length > 1 ? '<select id="cdifped" style="min-width:0;width:auto">' + opt(x.peds, x.ped) + '</select>' : '<b>' + esc(x.ped) + '</b>') + '</label>' +
+      '<div class="small muted" style="margin-top:4px">' + (x.peds.length > 1 ? 'Sugestão: o pedido com maior valor nesta conciliação; troque se a diferença for de outro. ' : '') + (x.junto ? 'O lançamento entra junto nesta conciliação.' : 'O lançamento fica como realizado, com a data e o banco do extrato.') + '</div></div>';
+    $('#cdifon', box).onchange = function () { dif.on = this.checked; conta(); };
+    var sp = $('#cdifped', box); if (sp) sp.onchange = function () { dif.ped = this.value; };
+  };
   var conta = function () {
     var s = 0, n = 0; $$('.cb:checked', box).forEach(function (c) { s += Number(c.dataset.v); n++; });
     var df = alvo - s; $('#csel', box).textContent = n ? mt(s) + ' (' + n + ')' : '–';
     var el = $('#cdif', box); el.textContent = n ? mt(df) : '–'; el.className = n && Math.abs(df) > Math.max(0.5, alvo * 0.0005) ? 'neg' : 'pos';
-    var ok = $('#cok', box); ok.disabled = !n; ok.dataset.conf = ''; ok.textContent = 'Conciliar';
+    var ok = $('#cok', box); ok.disabled = !n; ok.dataset.conf = ''; ok.textContent = n && difLiga(df) && Math.abs(df) >= 0.01 ? 'Conciliar e lançar diferença' : 'Conciliar';
+    if (!$('#cdifbox', box).contains(document.activeElement)) difHtml();
   };
   $$('.cb', box).forEach(function (c) { c.onchange = conta; }); conta();
   $('#cq', box).oninput = function () { var q = this.value.toLowerCase(); $$('.cand tbody tr', box).forEach(function (tr) { tr.style.display = !q || tr.dataset.busca.indexOf(q) >= 0 || tr.querySelector('.cb').checked ? '' : 'none'; }); };
   $('#cok', box).onclick = function () {
     var ids = $$('.cb:checked', box).map(function (c) { return c.value; }); if (!ids.length) return;
     var s = ids.reduce(function (a, id) { return a + Number(d.lancById[id].valor); }, 0), df = alvo - s, b = this;
-    if (Math.abs(df) > Math.max(0.5, alvo * 0.0005) && !b.dataset.conf) { b.dataset.conf = '1'; b.textContent = 'Diferença de ' + mt(df) + ' — conciliar mesmo assim?'; return; }
+    var x = difInfo(), lancaDif = difLiga(x.df) && Math.abs(x.df) >= 0.01 && x.base;
+    if (!lancaDif && Math.abs(df) > Math.max(0.5, alvo * 0.0005) && !b.dataset.conf) { b.dataset.conf = '1'; b.textContent = 'Diferença de ' + mt(df) + ' — conciliar mesmo assim?'; return; }
     b.disabled = true; b.textContent = 'Salvando…';
-    conciliarComo(e, ids, $('#creal', box).checked, exts).then(function () { closeModal(); S.selConc = {}; toast(multi ? movs.length + ' movimentos conciliados juntos.' : 'Movimento conciliado.'); return load(); }).catch(function (x) { err(x); b.disabled = false; b.textContent = 'Conciliar'; });
+    var novoDif = lancaDif ? { data: movs[movs.length - 1].data, pedido: x.ped, natureza: x.natD, parcela: 'Diferença', fornecedor: x.natD === 'Pagamento' ? (x.base.fornecedor || null) : null,
+      custo_id: x.natD === 'Pagamento' && x.base.natureza === 'Pagamento' ? (x.base.custo_id || null) : null, valor: Math.abs(x.df), situacao: 'Realizado', banco: e.banco,
+      referencia: String(e.referencia || e.descricao || '').toUpperCase(), obs: 'DIFERENÇA DA CONCILIAÇÃO DO MOVIMENTO DE ' + dbr(e.data) + ' (' + NUM.format(alvo) + ')', origem: 'Conciliação' } : null;
+    var antes = novoDif && x.junto ? (b._difId ? Promise.resolve({ id: b._difId }) : save('Lancamentos', novoDif)).then(function (l) { b._difId = l.id; ids.push(l.id); }) : Promise.resolve();   // se der erro e repetir, não cria de novo
+    antes.then(function () { return conciliarComo(e, ids, $('#creal', box).checked, exts); })
+      .then(function () { if (novoDif && !x.junto) return save('Lancamentos', novoDif); })
+      .then(function () { closeModal(); S.selConc = {}; toast((multi ? movs.length + ' movimentos conciliados juntos.' : 'Movimento conciliado.') + (novoDif ? ' Diferença de ' + mt(novoDif.valor) + ' lançada no ' + novoDif.pedido + '.' : '')); return load(); }).catch(function (x) { err(x); b.disabled = false; b.textContent = 'Conciliar'; });
   };
   $('#cnovo', box).onclick = function () {
     closeModal();
@@ -1807,7 +1863,8 @@ function vDocs() {
 function closeModal() { $('#modal').classList.remove('on'); $('#mbox').classList.remove('wide'); }
 function field(f, val) {
   var req = f.req ? ' <span class="req">*</span>' : '', id = 'f_' + f.k, v = val == null ? '' : val, inp;
-  if (f.type === 'select') inp = '<select id="' + id + '" name="' + f.k + '">' + opt(f.options, v, f.blank === undefined ? '' : f.blank) + '</select>';
+  if (f.type === 'select') { var ops = f.options || []; if (v && !ops.some(function (o) { return String(typeof o === 'object' ? o.v : o) === String(v); })) ops = ops.concat([v]);   // valor gravado fora da lista (ex.: parcela "Diferença") não some ao editar
+    inp = '<select id="' + id + '" name="' + f.k + '">' + opt(ops, v, f.blank === undefined ? '' : f.blank) + '</select>'; }
   if (f.type === 'select') { if (f.addTipo) inp = '<div class="selplus">' + inp + '<button type="button" class="btn" data-addtipo="' + f.k + '" title="Cadastrar outro tipo de documento">+</button></div>' +
     '<div class="addtipo" data-box="' + f.k + '" style="display:none"><input placeholder="Novo tipo, ex.: PACKING LIST"><button type="button" class="btn pri sm">Adicionar</button><button type="button" class="btn ghost sm" data-cancel>✕</button></div>'; }
   else if (f.type === 'textarea') inp = '<textarea id="' + id + '" name="' + f.k + '">' + esc(v) + '</textarea>';
@@ -2047,6 +2104,7 @@ var ACT = {
   fcDia: function (ds) { if (!S.fcAbre) S.fcAbre = {}; S.fcAbre[ds.k] = !S.fcAbre[ds.k]; fcRender(ds.k); },
   fcMes: function (ds) { if (!S.fcAbre) S.fcAbre = {}; S.fcAbre['m' + ds.k] = !fcMesAberto(ds.k); fcRender('m' + ds.k); },
   fcIr: function (ds) { S.fcAbre = S.fcAbre || {}; S.fcAbre['m' + ds.k.slice(0, 7)] = true; S.fcAbre[ds.k] = true; fcRender(ds.k, true); },
+  ordLanc: function (ds) { var o = S.ordLanc || { k: 'data', dir: 1 }; S.ordLanc = { k: ds.k, dir: o.k === ds.k ? -o.dir : (ds.k === 'valor' ? -1 : 1) }; render(); },
   exportFluxo: function () {
     var c = S.fcCalc; if (!c) return;
     csv([['Data'].concat(c.bancos, ['Saldo total', 'Entradas', 'Saídas'])].concat(c.dias.concat(c.semData ? [c.semData] : []).map(function (r) { return [r.dia === '~' ? 'Sem data' : dbr(r.dia)].concat(c.bancos.map(function (b) { return r.sal[b]; }), [r.tot, r.ent, r.sai]); })), 'fluxo_de_caixa.csv');
